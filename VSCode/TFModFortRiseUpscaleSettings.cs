@@ -68,6 +68,16 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public int SheetScale { get; set; } = 0;
 
+    /// <summary>
+    /// Agrandir aussi l'atlas des MENUS. Eteint par defaut.
+    ///
+    /// Les fonds de salle et les boss suivent le jeu sans qu'on ait a le demander : les
+    /// laisser en basse definition pendant que les archers sont nets donnerait un
+    /// melange incoherent. Les menus sont un cas a part - ce n'est pas le jeu, c'est le
+    /// titre et l'habillage, et le pixel franc d'origine s'y defend tres bien.
+    /// </summary>
+    public bool Menus { get; set; } = false;
+
     /// <summary>La finesse de planche effective : celle demandee, sinon celle du rendu.</summary>
     public int EffectiveSheetScale => SheetScale > 0 ? SheetScale : Scale;
 
@@ -133,6 +143,9 @@ namespace TFModFortRiseUpscale
 
             TFModFortRiseUpscaleModule.SaveSettingsNow();
           });
+
+      settings.CreateOnOff("hd menus (restart)", Menus,
+          (x) => { Menus = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
 
       settings.CreateOnOff("diagnostic", Diagnostic,
           (x) => { Diagnostic = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });

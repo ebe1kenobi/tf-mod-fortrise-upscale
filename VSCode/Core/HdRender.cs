@@ -127,6 +127,16 @@ namespace TFModFortRiseUpscale
         }
       }
 
+      // NOTE : ne PAS faire mentir Subtexture.Width. Essaye, mesure, casse.
+      //
+      // L'idee etait de rendre la taille d'origine pour que les origines centrees se
+      // calculent dans la bonne echelle. Mais Tilemap.SetTileset determine combien de
+      // tuiles tiennent dans la planche en divisant sa largeur par la taille d'une
+      // tuile : diviser la largeur par le facteur pendant qu'on multiplie la taille des
+      // tuiles d'autant effondre le compte, et le decor sort en confettis. Verifie a
+      // l'image, et le bouton VERSUS n'en etait pas corrige pour autant - preuve que son
+      // origine ne vient pas de la.
+
       var setTileset = AccessTools.DeclaredMethod(typeof(Tilemap), nameof(Tilemap.SetTileset),
           [typeof(Monocle.Texture), typeof(Rectangle), typeof(int), typeof(int), typeof(int)]);
 
@@ -248,7 +258,24 @@ namespace TFModFortRiseUpscale
 
       // On agrandit quand on peint dans la page principale OU dans une cible qu'on a
       // soi-meme triplee : les deux representent le niveau a l'echelle trois.
-      scaling = renderTarget != null && screen != null
+      bound = renderTarget;
+      scaling = Wanted(renderTarget);
+    }
+
+    /// <summary>La cible actuellement liee, pour savoir ou l'on retombe apres un blit.</summary>
+    private static RenderTarget2D bound;
+
+    /// <summary>
+    /// Cette cible represente-t-elle le monde a l'echelle agrandie.
+    ///
+    /// On agrandit quand on peint dans la page principale OU dans une cible qu'on a
+    /// soi-meme agrandie : les deux portent le niveau. La fenetre, elle, jamais.
+    /// </summary>
+    private static bool Wanted(RenderTarget2D renderTarget)
+    {
+      Screen screen = Engine.Instance != null ? Engine.Instance.Screen : null;
+
+      return renderTarget != null && screen != null
           && (ReferenceEquals(renderTarget, screen.RenderTarget) || IsTripled(renderTarget));
     }
 
@@ -290,6 +317,7 @@ namespace TFModFortRiseUpscale
       hdMaps.Remove(__instance);
       hdMaps.Add(__instance, null);
     }
+
 
     /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
     private static void Logical_patch(ref int __result)
@@ -382,6 +410,23 @@ namespace TFModFortRiseUpscale
       scaling = false;
     }
 
+    /// <summary>
+    /// Rend la matrice apres l'etirement final.
+    ///
+    /// **Elle doit revenir a VRAI, meme si la fenetre est encore liee, et c'est
+    /// contre-intuitif.** J'ai essaye de la faire suivre la cible reellement liee : plus
+    /// juste sur le papier, et tout ce que la scene dessine ensuite dans PostScreen -
+    /// le mot FIGHT, le nom du niveau, les aides, le menu pause - est sorti trois fois
+    /// trop petit et colle en haut a gauche.
+    ///
+    /// La raison : on divise Screen.Scale par le facteur pour que la cible agrandie
+    /// remplisse la meme fenetre, et PostScreen se sert de cette meme echelle pour se
+    /// dessiner. La matrice est ce qui rattrape cette division. La couper laisse ces
+    /// dessins a 1,25 au lieu de 3,75.
+    ///
+    /// Ces elements ne passent jamais par la cible du jeu : la touche P ne les capture
+    /// pas, il faut les regarder a l'ecran.
+    /// </summary>
     public static void EndBlit()
     {
       scaling = true;
