@@ -46,7 +46,7 @@ namespace TFModFortRiseUpscale
     /// noms sans tenir compte de la casse. 'bgAtlas' tombe ainsi sur 'BGAtlas', qu'une
     /// simple minuscule initiale aurait manque.
     /// </summary>
-    private static readonly string[] Candidates = ["atlas"];
+    private static readonly string[] Candidates = ["atlas", "bgAtlas", "bossAtlas"];
 
     /// <summary>
     /// L'atlas des menus, a part parce que le choix est esthetique et non technique.
