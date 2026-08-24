@@ -30,8 +30,23 @@ namespace TFModFortRiseUpscale
   /// </summary>
   public class HdRender : IHookable
   {
-    /// <summary>Finesse du rendu. Trois fois, soit 960x720 en interne.</summary>
-    public const int FACTOR = 3;
+    /// <summary>Les finesses proposees, et leur libelle dans les reglages.</summary>
+    public static readonly int[] Factors = [3, 4, 5, 6];
+
+    public static readonly string[] FactorNames = ["x3", "x4", "x5", "x6"];
+
+    /// <summary>
+    /// Finesse du rendu : 3 donne 960x720 en interne, 6 donne 1920x1440.
+    ///
+    /// **Ce n'est PAS le facteur de la planche HD.** Les deux se ressemblent et les
+    /// confondre coute cher. Celui-ci fixe la finesse de la cible ; celui de la planche,
+    /// <see cref="HdAtlas.SheetFactor"/>, dit de combien les sous-textures livrees ont
+    /// ete agrandies. Monter celui-ci au-dela de la planche lisse davantage et pose les
+    /// sprites sur des fractions de pixel plus fines, mais n'invente aucun detail.
+    ///
+    /// Fige au lancement : les sprites figent leurs decoupes a leur naissance.
+    /// </summary>
+    public static int Factor { get; private set; } = 3;
 
     /// <summary>
     /// La taille de salle que le jeu croit avoir, et qu'il gardera.
@@ -51,8 +66,8 @@ namespace TFModFortRiseUpscale
     public static bool Scaling => scaling;
 
     /// <summary>Dimensions de la cible agrandie : une pleine page de jeu, en x3.</summary>
-    public static int TargetW => logicalW * FACTOR;
-    public static int TargetH => logicalH * FACTOR;
+    public static int TargetW => logicalW * Factor;
+    public static int TargetH => logicalH * Factor;
 
     /// <summary>
     /// Faux pendant l'etirement final vers la fenetre.
@@ -62,8 +77,8 @@ namespace TFModFortRiseUpscale
     /// </summary>
     private static bool scaling = true;
 
-    private static readonly Matrix Blowup =
-        Matrix.CreateScale(FACTOR, FACTOR, 1f);
+    /// <summary>Posee au lancement, une fois la finesse connue.</summary>
+    private static Matrix Blowup = Matrix.CreateScale(3f, 3f, 1f);
 
     public static void Load(IHarmony harmony)
     {
@@ -235,34 +250,21 @@ namespace TFModFortRiseUpscale
       // soi-meme triplee : les deux representent le niveau a l'echelle trois.
       scaling = renderTarget != null && screen != null
           && (ReferenceEquals(renderTarget, screen.RenderTarget) || IsTripled(renderTarget));
-
-      Seen(renderTarget == null ? "fenetre"
-          : $"{renderTarget.Width}x{renderTarget.Height}" + (scaling ? " AGRANDI" : " tel quel"));
-    }
-
-    /// <summary>Les cibles rencontrees, une ligne par forme distincte.</summary>
-    private static readonly HashSet<string> targets = new HashSet<string>();
-
-    private static void Seen(string shape)
-    {
-      lock (targets)
-      {
-        if (targets.Add(shape))
-        {
-          Logger.Info("[HD] cible liee : " + shape);
-        }
-      }
     }
 
     /// <summary>Les images d'animation suivent la taille de leur planche.</summary>
     private static void Frames_patch(Image __instance, ref int frameWidth, ref int frameHeight,
         ref int frameSep)
     {
+      // La DECOUPE suit la planche, pas la finesse du rendu : c'est la planche qui dit
+      // combien de texels occupe une image.
       if (HdAtlas.IsHd(__instance?.Texture))
       {
-        frameWidth *= FACTOR;
-        frameHeight *= FACTOR;
-        frameSep *= FACTOR;
+        int a = HdAtlas.SheetFactor;
+
+        frameWidth *= a;
+        frameHeight *= a;
+        frameSep *= a;
       }
     }
 
@@ -279,9 +281,11 @@ namespace TFModFortRiseUpscale
         return;
       }
 
-      tileWidth *= FACTOR;
-      tileHeight *= FACTOR;
-      tileSep *= FACTOR;
+      int sheet = HdAtlas.SheetFactor;
+
+      tileWidth *= sheet;
+      tileHeight *= sheet;
+      tileSep *= sheet;
 
       hdMaps.Remove(__instance);
       hdMaps.Add(__instance, null);
@@ -292,7 +296,7 @@ namespace TFModFortRiseUpscale
     {
       if (Live)
       {
-        __result /= FACTOR;
+        __result /= Factor;
       }
     }
 
@@ -358,12 +362,10 @@ namespace TFModFortRiseUpscale
       bool grow = Live
           && ((width == logicalW && height == logicalH) || (width == 320 && height == 240));
 
-      Seen($"cible creee {width}x{height}" + (grow ? " -> TRIPLEE" : " -> laissee"));
-
       if (grow)
       {
-        width *= FACTOR;
-        height *= FACTOR;
+        width *= Factor;
+        height *= Factor;
       }
 
       return true;
@@ -402,6 +404,14 @@ namespace TFModFortRiseUpscale
 
       try
       {
+        // La finesse se fige ICI, et une seule fois.
+        //
+        // Elle sert a fabriquer les cibles et a decouper les sprites, et ces deux
+        // operations ont lieu tout au long de la partie : la changer en cours de route
+        // laisserait derriere elle des graphiques decoupes a l'ancienne mesure.
+        Factor = Math.Clamp(TFModFortRiseUpscaleModule.Settings.Scale, 2, 8);
+        Blowup = Matrix.CreateScale(Factor, Factor, 1f);
+
         // La taille logique reelle, telle que le jeu l'utilise a cet instant : 320x240
         // d'ordinaire, 420x240 quand WiderSet est installe.
         logicalW = screen.RenderTarget.Width;
@@ -417,18 +427,19 @@ namespace TFModFortRiseUpscale
         // haute de 300 pixels, soit exactement l'ancien 240 multiplie par l'echelle.
         // C'est la propriete publique Width, patchee, qui continue de dire 320 au reste
         // du monde.
-        data.Set("screenRect", new Rectangle(0, 0, logicalW * FACTOR, logicalH * FACTOR));
-        data.Set("width", logicalW * FACTOR);
-        data.Set("height", logicalH * FACTOR);
+        data.Set("screenRect", new Rectangle(0, 0, logicalW * Factor, logicalH * Factor));
+        data.Set("width", logicalW * Factor);
+        data.Set("height", logicalH * Factor);
 
         // L'echelle descend d'autant : la fenetre garde exactement la meme taille, la
-        // cible qui la remplit est simplement trois fois plus fine.
-        screen.Scale = Math.Max(screen.Scale / FACTOR, 0.05f);
+        // cible qui la remplit est simplement plus fine.
+        screen.Scale = Math.Max(screen.Scale / Factor, 0.05f);
 
         screen.Initialize();
         Live = true;
 
-        Logger.Info($"[HD] logique {logicalW}x{logicalH} -> cible {screen.RenderTarget.Width}x{screen.RenderTarget.Height}, "
+        Logger.Info($"[HD] rendu x{Factor}, planche x{HdAtlas.SheetFactor} : "
+            + $"logique {logicalW}x{logicalH} -> cible {screen.RenderTarget.Width}x{screen.RenderTarget.Height}, "
             + $"echelle {screen.Scale:0.###}, Screen.Width rend {screen.Width}");
 
         return true;

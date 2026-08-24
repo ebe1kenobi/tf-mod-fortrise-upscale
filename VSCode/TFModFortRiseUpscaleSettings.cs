@@ -1,3 +1,4 @@
+using System;
 using FortRise;
 
 namespace TFModFortRiseUpscale
@@ -30,6 +31,26 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public bool Hd { get; set; } = false;
 
+    /// <summary>
+    /// Finesse du rendu interne : 3 donne 960x720, 6 donne 1920x1440.
+    ///
+    /// **Ce n'est pas le facteur de la planche HD**, qui vaut 3 dans le fichier livre.
+    /// Monter au-dela lisse davantage et pose les sprites sur des fractions de pixel
+    /// plus fines, mais n'invente aucun detail : pour en gagner vraiment il faut
+    /// regenerer les planches a la meme mesure.
+    ///
+    /// Le cout est quadratique - x6 fabrique neuf fois plus de pixels que x2 - et sur
+    /// une carte modeste la memoire parle avant l'oeil.
+    /// </summary>
+    public int Scale { get; set; } = 3;
+
+    private static string ScaleNameOf(int factor)
+    {
+      int index = Array.IndexOf(HdRender.Factors, factor);
+
+      return index >= 0 ? HdRender.FactorNames[index] : HdRender.FactorNames[0];
+    }
+
     public override void Create(ISettingsCreate settings)
     {
       settings.CreateOptions("filter", NameOf(Filter), Upscaler.FilterNames,
@@ -37,6 +58,27 @@ namespace TFModFortRiseUpscale
 
       settings.CreateOnOff("hd render (restart)", Hd,
           (x) => { Hd = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
+
+      settings.CreateOptions("hd scale (restart)", ScaleNameOf(Scale), HdRender.FactorNames,
+          (x) =>
+          {
+            Scale = x.Item2 >= 0 && x.Item2 < HdRender.Factors.Length
+                ? HdRender.Factors[x.Item2]
+                : 3;
+
+            TFModFortRiseUpscaleModule.SaveSettingsNow();
+          });
+
+      settings.CreateOnOff("diagnostic", Diagnostic,
+          (x) => { Diagnostic = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
     }
+
+    /// <summary>
+    /// Les compteurs de compensation dans le journal, a chaque capture.
+    ///
+    /// Ils ont trouve deux defauts que l'oeil ne voyait pas, d'ou l'interrupteur plutot
+    /// que la suppression : le prochain doute les retrouve sans les reecrire.
+    /// </summary>
+    public bool Diagnostic { get; set; } = false;
   }
 }

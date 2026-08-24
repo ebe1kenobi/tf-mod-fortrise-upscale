@@ -12,10 +12,10 @@ namespace TFModFortRiseUpscale
   ///
   /// **Les sous-textures portent deja les coordonnees agrandies** - c'est le
   /// rebranchement qui s'en est charge - donc il n'y a rien a traduire ici. Il reste
-  /// deux choses a corriger, et aucune ne peut manquer : l'echelle, divisee par le
-  /// facteur pour que le sprite occupe la meme place dans le monde, et l'origine,
-  /// exprimee en texels donc multipliee d'autant. Oublier l'echelle donne un sprite
-  /// trois fois trop grand ; oublier l'origine le decale d'un tiers de sa taille.
+  /// deux choses a corriger, et aucune ne peut manquer : l'echelle, divisee pour que le
+  /// sprite occupe la meme place dans le monde, et l'origine, exprimee en texels donc
+  /// multipliee d'autant. Oublier l'echelle donne un sprite trop grand ; oublier
+  /// l'origine le decale d'une fraction de sa taille.
   ///
   /// **Le jeu ne dessine pas que des Image** : la classe Draw appelle SpriteBatch
   /// soixante-huit fois directement. C'est pourquoi la compensation vit ici, et non sur
@@ -23,61 +23,73 @@ namespace TFModFortRiseUpscale
   /// </summary>
   public class HdDraw : IHookable
   {
-    private const int F = HdRender.FACTOR;
-
     private static MethodInfo scaledDraw;
 
     private static int seen, matched;
     private static string firstMiss;
 
-    /// <summary>Combien de dessins ont ete vus, combien reconnus comme HD.</summary>
+    /// <summary>Combien de dessins ont ete vus, combien reconnus. Muet hors diagnostic.</summary>
     public static void Report()
     {
+      if (!TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        return;
+      }
+
       Logger.Info($"[HD] compensation : {seen} dessins vus, {matched} reconnus"
-          + $" | Live={HdAtlas.Live} | premier ecart : {firstMiss ?? "aucun"}");
+          + $" | rendu x{HdRender.Factor}, planche x{HdAtlas.SheetFactor}"
+          + $" | premier ecart : {firstMiss ?? "aucun"}");
+
       seen = matched = 0;
       firstMiss = null;
     }
 
     /// <summary>
-    /// Ce dessin doit-il etre ramene a l'echelle du monde.
+    /// De combien ce dessin doit redescendre, ou zero s'il ne doit pas bouger.
     ///
-    /// **Deux familles, pas une.** La planche agrandie, evidemment. Mais aussi les
-    /// cibles intermediaires qu'on a triplees : Level.CoreRender peint tout le jeu dans
+    /// **Deux familles, et deux diviseurs differents.** La planche agrandie redescend de
+    /// SON propre facteur, celui du fichier : c'est lui qui dit combien de texels occupe
+    /// une image. Les cibles intermediaires, elles, redescendent du facteur de RENDU,
+    /// puisque c'est la matrice qui les a agrandies. Confondre les deux ne se voit pas
+    /// tant que les deux valent trois.
+    ///
+    /// La seconde famille est facile a oublier : Level.CoreRender peint tout le jeu dans
     /// un avant-plan de la taille d'une salle, puis RECOPIE cette cible dans la page
     /// principale. Cette recopie est un dessin comme un autre, donc la matrice
     /// l'agrandit une seconde fois - une image deja en 960x720 posee en 2880x2160 dans
-    /// une cible de 960x720, soit un neuvieme de la salle grossi trois fois. C'est le
-    /// symptome observe a l'ecran, et il ne se voyait pas dans le compteur parce que
-    /// cette texture n'est pas la planche.
+    /// une cible de 960x720, soit un neuvieme de la salle grossi trois fois.
     /// </summary>
-    private static bool Recognised(Texture2D texture)
+    private static int Divisor(Texture2D texture)
     {
       seen++;
 
       // La compensation ne fait qu'annuler la matrice : la ou celle-ci ne s'applique
       // pas, il n'y a rien a annuler. L'etirement final vers la fenetre dessine la page
-      // principale, qui a exactement la taille d'une cible triplee - la compenser la
+      // principale, qui a exactement la taille d'une cible agrandie - la compenser la
       // afficherait le jeu au tiers de la fenetre.
       if (!HdRender.Scaling)
       {
-        return false;
+        return 0;
       }
 
-      if (HdAtlas.IsHd(texture) || HdRender.IsTripled(texture))
+      if (HdAtlas.IsHd(texture))
       {
         matched++;
-        return true;
+        return HdAtlas.SheetFactor;
+      }
+
+      if (HdRender.IsTripled(texture))
+      {
+        matched++;
+        return HdRender.Factor;
       }
 
       if (firstMiss == null && texture != null && HdAtlas.Sheet != null)
       {
-        Texture2D sheet = HdAtlas.Sheet.Texture2D;
-        firstMiss = $"dessine {texture.Width}x{texture.Height}#{texture.GetHashCode():X}"
-            + $" vs planche {(sheet == null ? "nulle" : sheet.Width + "x" + sheet.Height + "#" + sheet.GetHashCode().ToString("X"))}";
+        firstMiss = $"{texture.Width}x{texture.Height}";
       }
 
-      return false;
+      return 0;
     }
 
     public static void Load(IHarmony harmony)
@@ -148,50 +160,46 @@ namespace TFModFortRiseUpscale
           + $"brutes={(plain != null ? 1 : 0) + (plainClipped != null ? 1 : 0)}");
     }
 
-    /// <summary>Les quelques premiers dessins de tuile, en clair, une seule fois.</summary>
-    private static int traced;
-
-    private static void VectorScale_patch(Texture2D texture, ref Vector2 position,
-        ref Rectangle? sourceRectangle, ref Color color, ref float rotation,
-        ref Vector2 origin, ref Vector2 scale)
+    private static void VectorScale_patch(Texture2D texture, ref Vector2 origin, ref Vector2 scale)
     {
-      if (!Recognised(texture))
+      int d = Divisor(texture);
+
+      if (d == 0)
       {
         return;
       }
 
-      // Une tuile agrandie mesure 30 texels de source : c'est a elle qu'on s'interesse.
-      if (traced < 4 && sourceRectangle.HasValue && sourceRectangle.Value.Width == 30)
-      {
-        traced++;
-        Logger.Info($"[HD] tuile dessinee : pos {position.X},{position.Y}"
-            + $" source {sourceRectangle.Value.Width}x{sourceRectangle.Value.Height}"
-            + $" echelle {scale.X} -> {scale.X / F}");
-      }
-
-      origin *= F;
-      scale /= F;
+      origin *= d;
+      scale /= d;
     }
 
     private static void FloatScale_patch(Texture2D texture, ref Vector2 origin, ref float scale)
     {
-      if (!Recognised(texture))
+      int d = Divisor(texture);
+
+      if (d == 0)
       {
         return;
       }
 
-      origin *= F;
-      scale /= F;
+      origin *= d;
+      scale /= d;
     }
 
+    /// <summary>
+    /// Les surcharges sans echelle, renvoyees vers la surcharge complete.
+    ///
+    /// La recopie de l'avant-plan passe justement par ici : Level.CoreRender appelle
+    /// Draw.Texture(cible, Vector2.Zero, Color.White), soit la surcharge a trois
+    /// arguments. C'est le dessin qui grossissait toute l'image.
+    /// </summary>
     private static bool Plain_patch(SpriteBatch __instance, object[] __args)
     {
       var texture = __args[0] as Texture2D;
 
-      // La recopie de l'avant-plan passe justement par ici : Level.CoreRender appelle
-      // Draw.Texture(cible, Vector2.Zero, Color.White), soit la surcharge a trois
-      // arguments. C'est le dessin qui grossissait toute l'image.
-      if (!Recognised(texture) || scaledDraw == null)
+      // On ne compte pas ce passage : la surcharge complete verra le meme dessin, et
+      // le compter deux fois fausserait le compteur d'un facteur deux.
+      if (scaledDraw == null || !HdAtlas.IsHd(texture) && !HdRender.IsTripled(texture))
       {
         return true;
       }

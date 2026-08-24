@@ -40,6 +40,16 @@ namespace TFModFortRiseUpscale
     /// <summary>L'enveloppe Monocle de la planche agrandie.</summary>
     public static Monocle.Texture Sheet { get; private set; }
 
+    /// <summary>
+    /// De combien les sous-textures livrees ont ete agrandies.
+    ///
+    /// **A ne pas confondre avec <see cref="HdRender.Factor"/>**, la finesse du rendu.
+    /// Celle-ci se regle librement ; celui-la est une propriete du FICHIER, et s'en
+    /// ecarter decoupe a cote. Il se lit sur la racine du XML, que le generateur
+    /// renseigne ; a defaut on garde 3, la valeur des planches livrees jusqu'ici.
+    /// </summary>
+    public static int SheetFactor { get; private set; } = 3;
+
     /// <summary>Vrai une fois les sous-textures rebranchees.</summary>
     public static bool Live { get; private set; }
 
@@ -77,6 +87,13 @@ namespace TFModFortRiseUpscale
           document.Load(stream);
         }
 
+        XmlAttribute declared = document.DocumentElement?.Attributes?["factor"];
+
+        if (declared != null && int.TryParse(declared.Value, out int f) && f >= 1 && f <= 8)
+        {
+          SheetFactor = f;
+        }
+
         foreach (XmlNode node in document.GetElementsByTagName("SubTexture"))
         {
           XmlAttributeCollection a = node.Attributes;
@@ -86,7 +103,8 @@ namespace TFModFortRiseUpscale
               Convert.ToInt32(a["width"].Value), Convert.ToInt32(a["height"].Value));
         }
 
-        Logger.Info($"[HD] planche retenue : {png.Length / 1000} ko, {rects.Count} sous-textures");
+        Logger.Info($"[HD] planche retenue : {png.Length / 1000} ko, {rects.Count} sous-textures, "
+            + $"agrandie x{SheetFactor}");
       }
       catch (Exception e)
       {

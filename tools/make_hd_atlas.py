@@ -105,6 +105,11 @@ def convert(name, zoom, xbr):
         if (n + 1) % 100 == 0:
             print(f"  {n + 1}/{len(nodes)}")
 
+    # La planche annonce son propre facteur : c'est lui qui dit au mod combien de texels
+    # occupe une image. Sans cette marque il suppose 3, et une planche x4 se decouperait
+    # au trois quarts.
+    root.set("factor", str(zoom))
+
     os.makedirs(OUT, exist_ok=True)
     Image.fromarray(dst).save(os.path.join(OUT, name + ".png"), optimize=True)
     tree.write(os.path.join(OUT, name + ".xml"), encoding="UTF-8", xml_declaration=True)
