@@ -1,0 +1,397 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using FortRise;
+using HarmonyLib;
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using Monocle;
+using MonoMod.Utils;
+
+namespace TFModFortRiseUpscale
+{
+  /// <summary>
+  /// Le rendu en interne agrandi : le jeu raisonne toujours en 320x240, mais il se
+  /// dessine dans une cible trois fois plus fine.
+  ///
+  /// **Le monde ne bouge pas d'un pixel.** Physique, collisions, positions, tailles de
+  /// salle : tout reste en 320x240. Les 345 constantes codees en dur du jeu restent donc
+  /// vraies, et c'est ce qui separe ce chantier de celui de WiderSet, qui avait du
+  /// toutes les reprendre pour passer de 320 a 420.
+  ///
+  /// **Seules trois choses changent** : la cible de rendu, la matrice des couches, et
+  /// ce que <c>Screen.Width</c> raconte. Cette derniere est la cle - elle rend
+  /// <c>RenderTarget.Width</c>, donc agrandir la cible ferait croire a TOUT le jeu et a
+  /// tous les autres mods que l'ecran fait 960 de large. On la ramene a 320.
+  ///
+  /// **Ce que ca donne sans textures HD** : exactement l'image d'aujourd'hui, mais les
+  /// sprites peuvent se poser sur des tiers de pixel. Le mouvement et surtout la
+  /// ROTATION des fleches y gagnent, et aucun filtre d'ecran ne sait fabriquer ca.
+  /// </summary>
+  public class HdRender : IHookable
+  {
+    /// <summary>Finesse du rendu. Trois fois, soit 960x720 en interne.</summary>
+    public const int FACTOR = 3;
+
+    /// <summary>
+    /// La taille de salle que le jeu croit avoir, et qu'il gardera.
+    ///
+    /// **Elle se LIT, elle ne se suppose pas.** Le premier essai la codait en 320x240 et
+    /// affichait le jeu tronque : avec le mod WiderSet installe, l'ecran fait 420x240 et
+    /// tout le decor deborde de la cible. La bonne valeur est celle que la cible du jeu
+    /// annonce au moment ou l'on s'en saisit.
+    /// </summary>
+    private static int logicalW = 320;
+    private static int logicalH = 240;
+
+    /// <summary>Vrai quand le rendu agrandi est en place.</summary>
+    public static bool Live { get; private set; }
+
+    /// <summary>Vrai pendant la passe de scene, faux pendant l'etirement final.</summary>
+    public static bool Scaling => scaling;
+
+    /// <summary>Dimensions de la cible agrandie : une pleine page de jeu, en x3.</summary>
+    public static int TargetW => logicalW * FACTOR;
+    public static int TargetH => logicalH * FACTOR;
+
+    /// <summary>
+    /// Faux pendant l'etirement final vers la fenetre.
+    ///
+    /// Ce dernier dessin va de la cible agrandie vers l'ecran : lui appliquer la
+    /// matrice l'agrandirait une seconde fois.
+    /// </summary>
+    private static bool scaling = true;
+
+    private static readonly Matrix Blowup =
+        Matrix.CreateScale(FACTOR, FACTOR, 1f);
+
+    public static void Load(IHarmony harmony)
+    {
+      // Ce que Screen.Width raconte au reste du monde.
+      foreach (string name in new[] { nameof(Screen.Width), nameof(Screen.Height) })
+      {
+        PropertyInfo property = AccessTools.DeclaredProperty(typeof(Screen), name);
+
+        if (property?.GetMethod != null)
+        {
+          harmony.Patch(property.GetMethod,
+              postfix: new HarmonyMethod(typeof(HdRender), nameof(Logical_patch)));
+        }
+      }
+
+      PatchBegin(harmony);
+
+      // LE commutateur : la matrice ne vaut que pour la cible principale.
+      //
+      // Le jeu dessine dans des canevas intermediaires - les tuiles, la lumiere,
+      // l'avant-plan - qui sont restes a la taille logique. Y appliquer l'agrandissement
+      // ferait sortir leur contenu du cadre. On suit donc la cible liee : agrandissement
+      // seulement quand on peint dans la page principale.
+      var setTarget = AccessTools.DeclaredMethod(typeof(GraphicsDevice),
+          nameof(GraphicsDevice.SetRenderTarget), [typeof(RenderTarget2D)]);
+
+      if (setTarget != null)
+      {
+        harmony.Patch(setTarget, postfix: new HarmonyMethod(typeof(HdRender), nameof(Target_post)));
+      }
+
+      // Les DEUX decoupages suivent la planche, et il en faut bien deux.
+      //
+      // Les tailles d'images sont ecrites en taille 1, dans les fichiers SpriteData
+      // comme dans le code : sur une planche trois fois plus grande elles decoupent un
+      // neuvieme de chaque image. Les sprites passent par Sprite.Initialize, le decor
+      // par Tilemap.SetTileset - deux chemins separes, et oublier le second donnait un
+      // decor en carres noirs.
+      foreach (Type closed in new[] { typeof(Sprite<string>), typeof(Sprite<int>) })
+      {
+        var init = AccessTools.DeclaredMethod(closed, "Initialize");
+
+        if (init != null)
+        {
+          harmony.Patch(init, prefix: new HarmonyMethod(typeof(HdRender), nameof(Frames_patch)));
+        }
+      }
+
+      var setTileset = AccessTools.DeclaredMethod(typeof(Tilemap), nameof(Tilemap.SetTileset),
+          [typeof(Monocle.Texture), typeof(Rectangle), typeof(int), typeof(int), typeof(int)]);
+
+      if (setTileset != null)
+      {
+        harmony.Patch(setTileset, prefix: new HarmonyMethod(typeof(HdRender), nameof(Tileset_patch)));
+      }
+
+      // Les cibles intermediaires grandissent AVEC le reste, et c'est indispensable.
+      //
+      // Level.CoreRender dessine tout le jeu - decor, archers, fleches - dans un
+      // foregroundRenderTarget de 320x240 code en dur, puis le recopie dans la cible
+      // principale. Le laisser a sa taille plafonne donc TOUTE l'image a la finesse
+      // d'origine, quoi qu'on fasse par ailleurs : seul le fond, qui va directement
+      // dans la grande cible, en rechappait. C'est ce qui rendait les textures HD
+      // invisibles alors que les 124103 substitutions se faisaient toutes.
+      harmony.Patch(
+          AccessTools.DeclaredConstructor(typeof(RenderTarget2D),
+              [typeof(GraphicsDevice), typeof(int), typeof(int)]),
+          prefix: new HarmonyMethod(typeof(HdRender), nameof(Target_patch)));
+
+      harmony.Patch(
+          AccessTools.DeclaredConstructor(typeof(Canvas), [typeof(int), typeof(int)]),
+          prefix: new HarmonyMethod(typeof(HdRender), nameof(Canvas_patch)));
+
+      // NOTE historique : ils ne l'etaient plus, et c'etait une erreur.
+      //
+      // Le jeu en cree trois de la taille d'une salle - les tuiles du decor, le calque
+      // de lumiere, l'avant-plan - et chacun est une cible ou l'on dessine avant de la
+      // dessiner elle-meme. Les tripler demandait de faire coincider la matrice et la
+      // compensation DEUX fois de suite, et chaque erreur d'un facteur trois s'y
+      // multipliait : le decor sortait en petits carres et l'eclairage avec une couture
+      // au tiers de l'ecran.
+      //
+      // Laisses en 320x240, ils se remplissent normalement puis la matrice les agrandit
+      // comme le reste. Le decor y perd sa finesse - il reste dessine en taille 1 - mais
+      // il est JUSTE, et les archers, eux, gardent toute la leur parce qu'ils vont
+      // directement dans la cible principale. C'est le bon compromis tant que le sujet
+      // est les sprites de joueur.
+    }
+
+    /// <summary>
+    /// Redirige TOUTES les ouvertures de lot vers celle qui prend une matrice.
+    ///
+    /// On ne suppose pas laquelle FNA appelle en interne : on les prend par le nombre
+    /// de parametres, et les courtes sont detournees vers la longue avec une identite -
+    /// que le patche de la longue agrandit ensuite. Une seule multiplication, quel que
+    /// soit le chemin.
+    /// </summary>
+    private static void PatchBegin(IHarmony harmony)
+    {
+      MethodInfo full = null;
+      var others = new List<MethodInfo>();
+
+      foreach (MethodInfo method in typeof(SpriteBatch).GetMethods(
+          BindingFlags.Public | BindingFlags.Instance))
+      {
+        if (method.Name != "Begin")
+        {
+          continue;
+        }
+
+        ParameterInfo[] parameters = method.GetParameters();
+
+        if (parameters.Length > 0 && parameters[parameters.Length - 1].ParameterType == typeof(Matrix))
+        {
+          full = method;
+        }
+        else
+        {
+          others.Add(method);
+        }
+      }
+
+      if (full == null)
+      {
+        Logger.Error("[HD] aucune surcharge Begin avec matrice : rendu agrandi indisponible");
+        return;
+      }
+
+      FullBegin = full;
+
+      harmony.Patch(full, prefix: new HarmonyMethod(typeof(HdRender), nameof(Begin_patch)));
+
+      foreach (MethodInfo method in others)
+      {
+        harmony.Patch(method, prefix: new HarmonyMethod(typeof(HdRender), nameof(BeginShort_patch)));
+      }
+
+      Logger.Info($"[HD] Begin : 1 avec matrice, {others.Count} redirigees");
+    }
+
+    private static MethodInfo FullBegin;
+
+    /// <summary>Suit la cible liee : on n'agrandit que la page principale.</summary>
+    private static void Target_post(RenderTarget2D renderTarget)
+    {
+      if (!Live)
+      {
+        return;
+      }
+
+      Screen screen = Engine.Instance != null ? Engine.Instance.Screen : null;
+
+      // On agrandit quand on peint dans la page principale OU dans une cible qu'on a
+      // soi-meme triplee : les deux representent le niveau a l'echelle trois.
+      scaling = renderTarget != null && screen != null
+          && (ReferenceEquals(renderTarget, screen.RenderTarget) || IsTripled(renderTarget));
+    }
+
+    /// <summary>Les images d'animation suivent la taille de leur planche.</summary>
+    private static void Frames_patch(Image __instance, ref int frameWidth, ref int frameHeight,
+        ref int frameSep)
+    {
+      if (HdAtlas.IsHd(__instance?.Texture))
+      {
+        frameWidth *= FACTOR;
+        frameHeight *= FACTOR;
+        frameSep *= FACTOR;
+      }
+    }
+
+    /// <summary>Les tuiles aussi.</summary>
+    private static void Tileset_patch(Monocle.Texture tileset, ref int tileWidth, ref int tileHeight,
+        ref int tileSep)
+    {
+      if (HdAtlas.IsHd(tileset))
+      {
+        tileWidth *= FACTOR;
+        tileHeight *= FACTOR;
+        tileSep *= FACTOR;
+      }
+    }
+
+    /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
+    private static void Logical_patch(ref int __result)
+    {
+      if (Live)
+      {
+        __result /= FACTOR;
+      }
+    }
+
+    private static bool Begin_patch(ref Matrix transformMatrix)
+    {
+      if (Live && scaling)
+      {
+        transformMatrix *= Blowup;
+      }
+
+      return true;
+    }
+
+    /// <summary>
+    /// Une ouverture sans matrice devient une ouverture avec matrice identite.
+    ///
+    /// Sans cela, ce qui s'y dessine se poserait au coin superieur gauche de la cible,
+    /// sur un neuvieme de sa surface : le lot n'aurait aucune transformation alors que
+    /// la cible, elle, a triple.
+    /// </summary>
+    private static bool BeginShort_patch(SpriteBatch __instance, object[] __args, MethodBase __originalMethod)
+    {
+      if (!Live || !scaling || FullBegin == null)
+      {
+        return true;
+      }
+
+      try
+      {
+        ParameterInfo[] wanted = FullBegin.GetParameters();
+        var args = new object[wanted.Length];
+
+        // Les surcharges courtes sont des prefixes de la longue : on recopie ce qu'on
+        // a, et l'on complete par les valeurs par defaut de FNA.
+        for (int i = 0; i < wanted.Length; i++)
+        {
+          args[i] = i < __args.Length ? __args[i] : null;
+        }
+
+        args[wanted.Length - 1] = Matrix.Identity;
+
+        FullBegin.Invoke(__instance, args);
+        return false;
+      }
+      catch (Exception e)
+      {
+        Logger.Error("[HD] redirection Begin impossible : " + e.Message);
+        return true;
+      }
+    }
+
+    /// <summary>Une cible de la taille d'une page agrandie est une des notres.</summary>
+    public static bool IsTripled(Texture2D texture)
+    {
+      return Live && texture is RenderTarget2D
+          && texture.Width == TargetW && texture.Height == TargetH;
+    }
+
+    private static bool Target_patch(ref int width, ref int height)
+    {
+      // Une cible a la taille d'une salle grandit avec le reste. On accepte aussi le
+      // 320x240 code en dur du jeu, que certains mods ne reecrivent pas.
+      if (Live && ((width == logicalW && height == logicalH) || (width == 320 && height == 240)))
+      {
+        width *= FACTOR;
+        height *= FACTOR;
+      }
+
+      return true;
+    }
+
+    private static bool Canvas_patch(ref int width, ref int height)
+    {
+      return Target_patch(ref width, ref height);
+    }
+
+    /// <summary>Coupe la matrice le temps de l'etirement final vers la fenetre.</summary>
+    public static void BeginBlit()
+    {
+      scaling = false;
+    }
+
+    public static void EndBlit()
+    {
+      scaling = true;
+    }
+
+    /// <summary>
+    /// Agrandit la cible du jeu. Appele une fois, quand la carte graphique existe.
+    ///
+    /// On ne passe pas par <c>Resize</c> : sa version d'origine ecrit deux fois dans le
+    /// champ de largeur et n'assigne jamais la hauteur - un vrai bug du moteur, sans
+    /// consequence tant que personne ne l'appelle. On pose donc le rectangle nous-memes
+    /// et l'on redemande la cible.
+    /// </summary>
+    public static bool Apply(Screen screen)
+    {
+      if (Live || screen == null || screen.RenderTarget == null)
+      {
+        return Live;
+      }
+
+      try
+      {
+        // La taille logique reelle, telle que le jeu l'utilise a cet instant : 320x240
+        // d'ordinaire, 420x240 quand WiderSet est installe.
+        logicalW = screen.RenderTarget.Width;
+        logicalH = screen.RenderTarget.Height;
+
+        using var data = DynamicData.For(screen);
+
+        // Les TROIS doivent bouger ensemble.
+        //
+        // Le rectangle sert a la cible et au dessin final, mais les champs prives
+        // width/height servent a ScaledWidth et au cadrage plein ecran. N'en changer
+        // qu'un donne un jeu dessine de travers - mesure au premier essai : une bande
+        // haute de 300 pixels, soit exactement l'ancien 240 multiplie par l'echelle.
+        // C'est la propriete publique Width, patchee, qui continue de dire 320 au reste
+        // du monde.
+        data.Set("screenRect", new Rectangle(0, 0, logicalW * FACTOR, logicalH * FACTOR));
+        data.Set("width", logicalW * FACTOR);
+        data.Set("height", logicalH * FACTOR);
+
+        // L'echelle descend d'autant : la fenetre garde exactement la meme taille, la
+        // cible qui la remplit est simplement trois fois plus fine.
+        screen.Scale = Math.Max(screen.Scale / FACTOR, 0.05f);
+
+        screen.Initialize();
+        Live = true;
+
+        Logger.Info($"[HD] logique {logicalW}x{logicalH} -> cible {screen.RenderTarget.Width}x{screen.RenderTarget.Height}, "
+            + $"echelle {screen.Scale:0.###}, Screen.Width rend {screen.Width}");
+
+        return true;
+      }
+      catch (Exception e)
+      {
+        Logger.Error("[HD] agrandissement impossible : " + e);
+        return false;
+      }
+    }
+  }
+}
