@@ -16,13 +16,27 @@ atlas). C'est precisement l'espace ou le melange lineaire est correct, donc xBR 
 travailler sur les quatre canaux sans fabriquer de halo noir autour des sprites - ce
 qui serait arrive en alpha droit, ou les pixels transparents portent du noir.
 
-Usage :  python make_hd_atlas.py [facteur] [--brut] [nom_atlas ...]
+Usage :  python make_hd_atlas.py [facteur] [--xbr|--brut|--lisse] [nom_atlas ...]
 
-  --brut : agrandissement au plus proche, sans xBR. Chaque pixel devient un bloc,
-           donc l'image reste RIGOUREUSEMENT celle du jeu. C'est le meilleur test de
-           transparence du pipeline - si le jeu change d'aspect, c'est le pipeline qui
-           ment - et la meilleure base pour repeindre a la main, puisque rien n'est
-           invente.
+Ecrit <nom>_x<facteur>_<methode>.png et .xml, pour que toutes les combinaisons
+coexistent : le mod choisit la sienne sur ses reglages, sans rien reconstruire.
+
+  --xbr   : defaut. Reconstruit les diagonales et invente des couleurs
+            intermediaires. Le plus joli en mouvement, le plus lent a produire.
+
+  --brut  : au plus proche. Chaque pixel devient un bloc, donc l'image reste
+            RIGOUREUSEMENT celle du jeu. C'est le meilleur test de transparence du
+            pipeline - si le jeu change d'aspect, c'est le pipeline qui ment - et la
+            meilleure base pour repeindre a la main, puisque rien n'est invente.
+
+  --lisse : Lanczos, le reechantillonnage photo classique. Doux, un peu flou, sans
+            escalier. Utile comme point de comparaison : c'est ce que donne un
+            agrandissement qui ignore que la source est du pixel art.
+
+AUCUNE de ces methodes n'ajoute d'information : la source ne change pas. Mesure a
+l'appui, entre x3 et x4 en xBR, la densite de detail par pixel source BAISSE (0,314
+contre 0,275) - on gagne du lissage, pas de la finesse. Seule une famille par
+apprentissage inventerait vraiment du detail.
 """
 import os
 import sys
@@ -55,18 +69,29 @@ def metric_of(rgba):
     return 48.0 * (0.5 * luma + 0.5 * c[..., 3])
 
 
-def grow(region, zoom, xbr):
+def grow(region, zoom, method, xbr):
     """Agrandit une sous-texture, bords repliques, sans deborder sur les voisines."""
-    if xbr is None:
+    if method == "brut":
         return np.repeat(np.repeat(region, zoom, axis=0), zoom, axis=1)
 
     padded = np.pad(region, ((PAD, PAD), (PAD, PAD), (0, 0)), mode="edge")
-    big = xbr(padded, zoom, metric=metric_of(padded))
+
+    if method == "lisse":
+        # Lanczos travaille sur les quatre canaux d'un coup. C'est correct ICI et
+        # nulle part ailleurs : l'alpha du jeu est premultiplie, donc l'espace est
+        # deja lineaire. En alpha droit, le meme calcul melangerait le noir des
+        # pixels transparents et cernerait chaque sprite d'un halo sombre.
+        h, w = padded.shape[:2]
+        big = np.array(Image.fromarray(padded).resize(
+            (w * zoom, h * zoom), Image.LANCZOS))
+    else:
+        big = xbr(padded, zoom, metric=metric_of(padded))
+
     cut = PAD * zoom
     return big[cut:big.shape[0] - cut, cut:big.shape[1] - cut]
 
 
-def convert(name, zoom, xbr):
+def convert(name, zoom, method, xbr):
     png = os.path.join(GAME, name + ".png")
     xml = os.path.join(GAME, name + ".xml")
 
@@ -95,7 +120,7 @@ def convert(name, zoom, xbr):
             print(f"  ! {node.get('name')} deborde de l'image, ignoree")
             continue
 
-        dst[y * zoom:(y + sh) * zoom, x * zoom:(x + sw) * zoom] = grow(region, zoom, xbr)
+        dst[y * zoom:(y + sh) * zoom, x * zoom:(x + sw) * zoom] = grow(region, zoom, method, xbr)
 
         node.set("x", str(x * zoom))
         node.set("y", str(y * zoom))
@@ -114,7 +139,7 @@ def convert(name, zoom, xbr):
     # a la fois obligeait a regenerer - plusieurs minutes - a chaque essai, et la
     # precedente etait perdue. Les nommer separement permet de changer de finesse dans
     # les reglages et de relancer, sans rien reconstruire.
-    stem = f"{name}_x{zoom}"
+    stem = f"{name}_x{zoom}_{method}"
 
     os.makedirs(OUT, exist_ok=True)
     Image.fromarray(dst).save(os.path.join(OUT, stem + ".png"), optimize=True)
@@ -126,22 +151,27 @@ def convert(name, zoom, xbr):
 
 def main():
     args = sys.argv[1:]
-    raw = "--brut" in args
-    args = [a for a in args if a != "--brut"]
+
+    method = "xbr"
+
+    for flag, name in (("--brut", "brut"), ("--lisse", "lisse"), ("--xbr", "xbr")):
+        if flag in args:
+            method = name
+            args = [a for a in args if a != flag]
 
     zoom = int(args[0]) if args else 3
     names = args[1:] or ["atlas", "bossAtlas", "bgAtlas", "menuAtlas"]
 
-    if raw:
-        grower = None
-        print(f"agrandissement BRUT x{zoom} (au plus proche, rien d'invente)")
-    else:
+    grower = None
+
+    if method == "xbr":
         import xbr2   # meme algorithme que le shader, cote CPU
         grower = xbr2.xbr
-        print(f"agrandissement xBR x{zoom}")
+
+    print(f"agrandissement {method.upper()} x{zoom}")
 
     for name in names:
-        convert(name, zoom, grower)
+        convert(name, zoom, method, grower)
 
 
 if __name__ == "__main__":

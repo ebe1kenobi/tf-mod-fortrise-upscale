@@ -81,7 +81,8 @@ namespace TFModFortRiseUpscale
       try
       {
         int wanted = TFModFortRiseUpscaleModule.Settings.Scale;
-        string stem = Pick(content, wanted);
+        string method = TFModFortRiseUpscaleModule.Settings.Method;
+        string stem = Pick(content, wanted, method);
 
         if (stem == null)
         {
@@ -125,11 +126,11 @@ namespace TFModFortRiseUpscale
         Logger.Info($"[HD] planche retenue : {stem}, {png.Length / 1000} ko, "
             + $"{rects.Count} sous-textures, agrandie x{SheetFactor}");
 
-        if (SheetFactor != wanted)
+        if (stem != $"atlas_x{wanted}_{method}")
         {
-          Logger.Error($"[HD] finesse demandee x{wanted} mais planche x{SheetFactor} : "
-              + $"ajoute atlas_x{wanted}.png et atlas_x{wanted}.xml dans {FOLDER}, "
-              + $"ou remets hd scale sur x{SheetFactor}");
+          Logger.Error($"[HD] demande : x{wanted} en {method}, obtenu : {stem}. "
+              + $"Ajoute atlas_x{wanted}_{method}.png et .xml dans {FOLDER}, "
+              + "ou aligne les reglages sur ce qui est livre.");
         }
       }
       catch (Exception e)
@@ -139,12 +140,32 @@ namespace TFModFortRiseUpscale
       }
     }
 
+    /// <summary>Les facons d'agrandir, et leur libelle dans les reglages.</summary>
+    public static readonly string[] Methods = ["xbr", "brut", "lisse"];
+
+    public static readonly string[] MethodNames = ["xbr", "brut (jeu exact)", "lisse (flou)"];
+
     /// <summary>
-    /// La premiere planche disponible : celle demandee, puis x3, puis l'ancien nom.
+    /// La premiere planche disponible : celle demandee, puis les replis.
+    ///
+    /// On redescend d'abord de METHODE a finesse egale - une finesse absente change
+    /// l'aspect bien plus qu'une methode absente - puis de finesse, puis sur l'ancien
+    /// nom sans suffixe, pour les installations d'avant ce decoupage.
     /// </summary>
-    private static string Pick(IModContent content, int wanted)
+    private static string Pick(IModContent content, int wanted, string method)
     {
-      foreach (string stem in new[] { $"atlas_x{wanted}", "atlas_x3", "atlas" })
+      var tries = new List<string> { $"atlas_x{wanted}_{method}" };
+
+      foreach (string other in Methods)
+      {
+        tries.Add($"atlas_x{wanted}_{other}");
+      }
+
+      tries.Add($"atlas_x3_{method}");
+      tries.Add("atlas_x3_xbr");
+      tries.Add("atlas");
+
+      foreach (string stem in tries)
       {
         try
         {

@@ -44,6 +44,23 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public int Scale { get; set; } = 3;
 
+    /// <summary>
+    /// Comment les planches livrees ont ete agrandies : xbr, brut ou lisse.
+    ///
+    /// Aucune n'ajoute d'information - la source ne change pas - elles repartissent
+    /// autrement ce qui existe. **brut** garde l'image du jeu au pixel pres et sert de
+    /// base pour repeindre ; **xbr** reconstruit les diagonales ; **lisse** adoucit tout
+    /// sans savoir que la source est du pixel art.
+    /// </summary>
+    public string Method { get; set; } = "xbr";
+
+    private static string MethodNameOf(string method)
+    {
+      int index = Array.IndexOf(HdAtlas.Methods, method);
+
+      return index >= 0 ? HdAtlas.MethodNames[index] : HdAtlas.MethodNames[0];
+    }
+
     private static string ScaleNameOf(int factor)
     {
       int index = Array.IndexOf(HdRender.Factors, factor);
@@ -65,6 +82,16 @@ namespace TFModFortRiseUpscale
             Scale = x.Item2 >= 0 && x.Item2 < HdRender.Factors.Length
                 ? HdRender.Factors[x.Item2]
                 : 3;
+
+            TFModFortRiseUpscaleModule.SaveSettingsNow();
+          });
+
+      settings.CreateOptions("hd texture (restart)", MethodNameOf(Method), HdAtlas.MethodNames,
+          (x) =>
+          {
+            Method = x.Item2 >= 0 && x.Item2 < HdAtlas.Methods.Length
+                ? HdAtlas.Methods[x.Item2]
+                : "xbr";
 
             TFModFortRiseUpscaleModule.SaveSettingsNow();
           });
