@@ -54,6 +54,32 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public string Method { get; set; } = "xbr";
 
+    /// <summary>
+    /// Finesse de la PLANCHE, si on veut la decoupler du rendu. 0 = suit le rendu.
+    ///
+    /// **C'est le reglage qui decide du poids.** En memoire video la planche ecrase
+    /// tout le reste : 302 Mo en x6 contre 75 en x3, quand la cible de rendu en x6 ne
+    /// coute que 11 Mo. Une machine qui ne digere pas le x6 peut donc tres bien rendre
+    /// en x6 avec une planche x3.
+    ///
+    /// Ce qu'on y perd : la planche ne tombe plus texel pour pixel et la carte graphique
+    /// la reechantillonne, donc l'image s'adoucit un peu. Ce qu'on n'y perd pas :
+    /// l'information, puisque toutes les planches viennent de la meme source.
+    /// </summary>
+    public int SheetScale { get; set; } = 0;
+
+    /// <summary>La finesse de planche effective : celle demandee, sinon celle du rendu.</summary>
+    public int EffectiveSheetScale => SheetScale > 0 ? SheetScale : Scale;
+
+    private static readonly string[] SheetNames = ["auto", "x3", "x4", "x5", "x6"];
+
+    private static string SheetNameOf(int factor)
+    {
+      int index = Array.IndexOf(HdRender.Factors, factor);
+
+      return factor > 0 && index >= 0 ? SheetNames[index + 1] : SheetNames[0];
+    }
+
     private static string MethodNameOf(string method)
     {
       int index = Array.IndexOf(HdAtlas.Methods, method);
@@ -82,6 +108,18 @@ namespace TFModFortRiseUpscale
             Scale = x.Item2 >= 0 && x.Item2 < HdRender.Factors.Length
                 ? HdRender.Factors[x.Item2]
                 : 3;
+
+            TFModFortRiseUpscaleModule.SaveSettingsNow();
+          });
+
+      // Auto suffit a presque tout le monde. Le decouplage sert aux machines qui
+      // veulent la finesse de rendu sans le poids de la planche.
+      settings.CreateOptions("hd sheet (restart)", SheetNameOf(SheetScale), SheetNames,
+          (x) =>
+          {
+            SheetScale = x.Item2 >= 1 && x.Item2 <= HdRender.Factors.Length
+                ? HdRender.Factors[x.Item2 - 1]
+                : 0;
 
             TFModFortRiseUpscaleModule.SaveSettingsNow();
           });

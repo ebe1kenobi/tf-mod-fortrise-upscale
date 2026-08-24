@@ -80,7 +80,7 @@ namespace TFModFortRiseUpscale
     {
       try
       {
-        int wanted = TFModFortRiseUpscaleModule.Settings.Scale;
+        int wanted = TFModFortRiseUpscaleModule.Settings.EffectiveSheetScale;
         string method = TFModFortRiseUpscaleModule.Settings.Method;
         string stem = Pick(content, wanted, method);
 
