@@ -30,8 +30,7 @@ namespace TFModFortRiseUpscale
   /// </summary>
   public class HdAtlas
   {
-    private const string PNG = "Content/AtlasHD/atlas.png";
-    private const string XML = "Content/AtlasHD/atlas.xml";
+    private const string FOLDER = "Content/AtlasHD/";
 
     private static byte[] png;
     private static Dictionary<string, Rectangle> rects;
@@ -66,12 +65,32 @@ namespace TFModFortRiseUpscale
           && ReferenceEquals(texture, Sheet.Texture2D);
     }
 
-    /// <summary>Retient les octets et les coordonnees. Appele a la construction du module.</summary>
+    /// <summary>
+    /// Retient les octets et les coordonnees. Appele a la construction du module.
+    ///
+    /// **La planche se choisit sur le reglage de finesse.** Les mesures coexistent
+    /// (atlas_x3, atlas_x4, ...) parce que les regenerer prend plusieurs minutes et que
+    /// l'ancienne etait perdue a chaque essai. Changer la finesse et relancer suffit
+    /// desormais.
+    ///
+    /// Si la planche demandee manque, on retombe sur x3 en le DISANT : une planche
+    /// absente donnerait sinon un jeu sans HD, sans que rien n'explique pourquoi.
+    /// </summary>
     public static void Hold(IModContent content)
     {
       try
       {
-        using (Stream stream = content.OpenStream(PNG))
+        int wanted = TFModFortRiseUpscaleModule.Settings.Scale;
+        string stem = Pick(content, wanted);
+
+        if (stem == null)
+        {
+          Logger.Error($"[HD] aucune planche trouvee dans {FOLDER} : HD indisponible");
+          png = null;
+          return;
+        }
+
+        using (Stream stream = content.OpenStream(FOLDER + stem + ".png"))
         using (var memory = new MemoryStream())
         {
           stream.CopyTo(memory);
@@ -82,7 +101,7 @@ namespace TFModFortRiseUpscale
 
         var document = new XmlDocument();
 
-        using (Stream stream = content.OpenStream(XML))
+        using (Stream stream = content.OpenStream(FOLDER + stem + ".xml"))
         {
           document.Load(stream);
         }
@@ -103,14 +122,46 @@ namespace TFModFortRiseUpscale
               Convert.ToInt32(a["width"].Value), Convert.ToInt32(a["height"].Value));
         }
 
-        Logger.Info($"[HD] planche retenue : {png.Length / 1000} ko, {rects.Count} sous-textures, "
-            + $"agrandie x{SheetFactor}");
+        Logger.Info($"[HD] planche retenue : {stem}, {png.Length / 1000} ko, "
+            + $"{rects.Count} sous-textures, agrandie x{SheetFactor}");
+
+        if (SheetFactor != wanted)
+        {
+          Logger.Error($"[HD] finesse demandee x{wanted} mais planche x{SheetFactor} : "
+              + $"ajoute atlas_x{wanted}.png et atlas_x{wanted}.xml dans {FOLDER}, "
+              + $"ou remets hd scale sur x{SheetFactor}");
+        }
       }
       catch (Exception e)
       {
         Logger.Error("[HD] planche non lue : " + (e.InnerException?.Message ?? e.Message));
         png = null;
       }
+    }
+
+    /// <summary>
+    /// La premiere planche disponible : celle demandee, puis x3, puis l'ancien nom.
+    /// </summary>
+    private static string Pick(IModContent content, int wanted)
+    {
+      foreach (string stem in new[] { $"atlas_x{wanted}", "atlas_x3", "atlas" })
+      {
+        try
+        {
+          using Stream probe = content.OpenStream(FOLDER + stem + ".xml");
+
+          if (probe != null)
+          {
+            return stem;
+          }
+        }
+        catch (Exception)
+        {
+          // Absente : on essaie la suivante.
+        }
+      }
+
+      return null;
     }
 
     /// <summary>

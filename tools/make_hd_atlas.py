@@ -110,12 +110,18 @@ def convert(name, zoom, xbr):
     # au trois quarts.
     root.set("factor", str(zoom))
 
-    os.makedirs(OUT, exist_ok=True)
-    Image.fromarray(dst).save(os.path.join(OUT, name + ".png"), optimize=True)
-    tree.write(os.path.join(OUT, name + ".xml"), encoding="UTF-8", xml_declaration=True)
+    # **Le facteur est dans le NOM, pour que les mesures coexistent.** Une seule planche
+    # a la fois obligeait a regenerer - plusieurs minutes - a chaque essai, et la
+    # precedente etait perdue. Les nommer separement permet de changer de finesse dans
+    # les reglages et de relancer, sans rien reconstruire.
+    stem = f"{name}_x{zoom}"
 
-    size = os.path.getsize(os.path.join(OUT, name + ".png")) / 1e6
-    print(f"  ecrit : {name}.png ({size:.1f} Mo) et {name}.xml")
+    os.makedirs(OUT, exist_ok=True)
+    Image.fromarray(dst).save(os.path.join(OUT, stem + ".png"), optimize=True)
+    tree.write(os.path.join(OUT, stem + ".xml"), encoding="UTF-8", xml_declaration=True)
+
+    size = os.path.getsize(os.path.join(OUT, stem + ".png")) / 1e6
+    print(f"  ecrit : {stem}.png ({size:.1f} Mo) et {stem}.xml")
 
 
 def main():
