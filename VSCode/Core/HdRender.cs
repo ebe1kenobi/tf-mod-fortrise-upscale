@@ -120,6 +120,21 @@ namespace TFModFortRiseUpscale
         harmony.Patch(setTileset, prefix: new HarmonyMethod(typeof(HdRender), nameof(Tileset_patch)));
       }
 
+      // La POSITION des tuiles se derive de leur propre largeur.
+      //
+      // Tilemap.LoadCSV pose la tuile de la colonne n en n * tileRects[0].Width. Tripler
+      // la taille de decoupe triple donc aussi l'espacement, et le decor s'etale sur
+      // trois fois sa surface - on n'en voit qu'un neuvieme, agrandi. La compensation
+      // d'echelle corrige la taille du dessin, jamais sa position : il faut la diviser
+      // ici, sans quoi les tuiles se retrouvent de la bonne taille mais espacees du
+      // triple.
+      var drawTile = AccessTools.DeclaredMethod(typeof(Tilemap), nameof(Tilemap.DrawTile));
+
+      if (drawTile != null)
+      {
+        harmony.Patch(drawTile, prefix: new HarmonyMethod(typeof(HdRender), nameof(DrawTile_patch)));
+      }
+
       // Les cibles intermediaires grandissent AVEC le reste, et c'est indispensable.
       //
       // Level.CoreRender dessine tout le jeu - decor, archers, fleches - dans un
@@ -220,6 +235,23 @@ namespace TFModFortRiseUpscale
       // soi-meme triplee : les deux representent le niveau a l'echelle trois.
       scaling = renderTarget != null && screen != null
           && (ReferenceEquals(renderTarget, screen.RenderTarget) || IsTripled(renderTarget));
+
+      Seen(renderTarget == null ? "fenetre"
+          : $"{renderTarget.Width}x{renderTarget.Height}" + (scaling ? " AGRANDI" : " tel quel"));
+    }
+
+    /// <summary>Les cibles rencontrees, une ligne par forme distincte.</summary>
+    private static readonly HashSet<string> targets = new HashSet<string>();
+
+    private static void Seen(string shape)
+    {
+      lock (targets)
+      {
+        if (targets.Add(shape))
+        {
+          Logger.Info("[HD] cible liee : " + shape);
+        }
+      }
     }
 
     /// <summary>Les images d'animation suivent la taille de leur planche.</summary>
@@ -234,15 +266,41 @@ namespace TFModFortRiseUpscale
       }
     }
 
-    /// <summary>Les tuiles aussi.</summary>
-    private static void Tileset_patch(Monocle.Texture tileset, ref int tileWidth, ref int tileHeight,
-        ref int tileSep)
+    /// <summary>Les planches de tuiles qui lisent la planche agrandie.</summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tilemap, object>
+        hdMaps = new System.Runtime.CompilerServices.ConditionalWeakTable<Tilemap, object>();
+
+    /// <summary>Les tuiles aussi : leur decoupe suit la planche.</summary>
+    private static void Tileset_patch(Tilemap __instance, Monocle.Texture tileset,
+        ref int tileWidth, ref int tileHeight, ref int tileSep)
     {
-      if (HdAtlas.IsHd(tileset))
+      if (!HdAtlas.IsHd(tileset))
       {
-        tileWidth *= FACTOR;
-        tileHeight *= FACTOR;
-        tileSep *= FACTOR;
+        return;
+      }
+
+      tileWidth *= FACTOR;
+      tileHeight *= FACTOR;
+      tileSep *= FACTOR;
+
+      hdMaps.Remove(__instance);
+      hdMaps.Add(__instance, null);
+    }
+
+    /// <summary>Et leur position redescend d'autant.</summary>
+    private static void DrawTile_patch(Tilemap __instance, ref int x, ref int y)
+    {
+      bool hd = hdMaps.TryGetValue(__instance, out _);
+
+      // Une seule ligne par forme de tuile, sinon le journal recoit les 768 tuiles
+      // d'une salle a chaque cuisson.
+      Seen($"tuile {(hd ? "HD" : "ordinaire")}"
+          + (scaling ? ", pendant AGRANDI" : ", pendant tel quel"));
+
+      if (hd)
+      {
+        x /= FACTOR;
+        y /= FACTOR;
       }
     }
 
@@ -314,7 +372,12 @@ namespace TFModFortRiseUpscale
     {
       // Une cible a la taille d'une salle grandit avec le reste. On accepte aussi le
       // 320x240 code en dur du jeu, que certains mods ne reecrivent pas.
-      if (Live && ((width == logicalW && height == logicalH) || (width == 320 && height == 240)))
+      bool grow = Live
+          && ((width == logicalW && height == logicalH) || (width == 320 && height == 240));
+
+      Seen($"cible creee {width}x{height}" + (grow ? " -> TRIPLEE" : " -> laissee"));
+
+      if (grow)
       {
         width *= FACTOR;
         height *= FACTOR;

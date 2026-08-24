@@ -134,6 +134,22 @@ namespace TFModFortRiseUpscale
           data.Set("Rect", new Rectangle(0, 0, texture.Width, texture.Height));
         }
 
+        // VERIFICATION : l'enveloppe a-t-elle vraiment recu la planche ?
+        //
+        // On la fabrique avec un carre blanc de 1x1 - le seul constructeur public qui
+        // n'aille pas lire un fichier - puis on remplace son contenu par reflexion. Si
+        // ce remplacement echoue en silence, tout le jeu dessine un pixel blanc etire,
+        // ce qui donne exactement les aplats flous observes a l'ecran.
+        Texture2D inside = Sheet.Texture2D;
+
+        if (inside == null || inside.Width != texture.Width)
+        {
+          Logger.Error($"[HD] l'enveloppe n'a pas recu la planche : elle contient "
+              + $"{(inside == null ? "rien" : inside.Width + "x" + inside.Height)}"
+              + $" au lieu de {texture.Width}x{texture.Height}");
+          return false;
+        }
+
         int moved = 0;
 
         foreach (KeyValuePair<string, Subtexture> pair in TFGame.Atlas.SubTextures)

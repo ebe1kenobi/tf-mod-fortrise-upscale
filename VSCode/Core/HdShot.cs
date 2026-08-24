@@ -82,6 +82,7 @@ namespace TFModFortRiseUpscale
         target.SaveAsPng(file, target.Width, target.Height);
       }
 
+      HdDraw.Report();
       Say(HdAtlas.Live ? "CAPTURE HD" : "CAPTURE SD");
       Logger.Info("[Shot] " + name);
     }
