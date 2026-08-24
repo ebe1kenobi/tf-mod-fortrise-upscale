@@ -31,12 +31,12 @@ namespace TFModFortRiseUpscale
   public class HdRender : IHookable
   {
     /// <summary>Les finesses proposees, et leur libelle dans les reglages.</summary>
-    public static readonly int[] Factors = [3, 4, 5, 6];
+    public static readonly int[] Factors = [2, 3, 4, 5, 6];
 
-    public static readonly string[] FactorNames = ["x3", "x4", "x5", "x6"];
+    public static readonly string[] FactorNames = ["x2", "x3", "x4", "x5", "x6"];
 
     /// <summary>
-    /// Finesse du rendu : 3 donne 960x720 en interne, 6 donne 1920x1440.
+    /// Finesse du rendu : 2 donne 640x480 en interne, 3 donne 960x720, 6 donne 1920x1440.
     ///
     /// **Ce n'est PAS le facteur de la planche HD.** Les deux se ressemblent et les
     /// confondre coute cher. Celui-ci fixe la finesse de la cible ; celui de la planche,

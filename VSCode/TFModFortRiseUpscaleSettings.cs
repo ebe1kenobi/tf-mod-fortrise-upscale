@@ -32,7 +32,7 @@ namespace TFModFortRiseUpscale
     public bool Hd { get; set; } = false;
 
     /// <summary>
-    /// Finesse du rendu interne : 3 donne 960x720, 6 donne 1920x1440.
+    /// Finesse du rendu interne : 2 donne 640x480, 3 donne 960x720, 6 donne 1920x1440.
     ///
     /// **Ce n'est pas le facteur de la planche HD**, qui vaut 3 dans le fichier livre.
     /// Monter au-dela lisse davantage et pose les sprites sur des fractions de pixel
@@ -71,7 +71,7 @@ namespace TFModFortRiseUpscale
     /// <summary>La finesse de planche effective : celle demandee, sinon celle du rendu.</summary>
     public int EffectiveSheetScale => SheetScale > 0 ? SheetScale : Scale;
 
-    private static readonly string[] SheetNames = ["auto", "x3", "x4", "x5", "x6"];
+    private static readonly string[] SheetNames = ["auto", "x2", "x3", "x4", "x5", "x6"];
 
     private static string SheetNameOf(int factor)
     {
