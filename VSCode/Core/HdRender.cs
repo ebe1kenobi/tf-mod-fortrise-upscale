@@ -127,6 +127,30 @@ namespace TFModFortRiseUpscale
         }
       }
 
+      // DIAGNOSTIC : d'ou sort l'origine deja agrandie des sprites qui TOURNENT.
+      //
+      // Le bouton VERSUS du menu et l'animation FIGHT presentent le meme defaut : un
+      // dessin qui orbite autour d'eux au lieu de tourner sur lui-meme. L'origine arrive
+      // au dessin a 96 pour une source de 192, donc deja agrandie.
+      //
+      // On cherche ici QUI la pose, plutot que de deviner la classe a patcher. Le
+      // premier essai visait les methodes DECLAREES sur Image et n'accrochait
+      // probablement rien : AccessTools.Method, lui, remonte les classes de base.
+      // Mesure : CenterOrigin est DECLARE sur GraphicsComponent, pas sur Image. Le
+      // premier essai, qui ne cherchait que les methodes declarees sur Image, n'a donc
+      // jamais rien accroche - et Harmony refuse de patcher une methode heritee, ce qui
+      // faisait echouer tout l'accrochage et laissait le jeu sans HD.
+      MethodInfo center = AccessTools.DeclaredMethod(typeof(GraphicsComponent), "CenterOrigin");
+
+      if (center != null)
+      {
+        harmony.Patch(center, postfix: new HarmonyMethod(typeof(HdRender), nameof(Center_patch)));
+      }
+      else
+      {
+        Logger.Error("[HD] GraphicsComponent.CenterOrigin introuvable : origines non corrigees");
+      }
+
       // NOTE : ne PAS faire mentir Subtexture.Width. Essaye, mesure, casse.
       //
       // L'idee etait de rendre la taille d'origine pour que les origines centrees se
@@ -318,6 +342,39 @@ namespace TFModFortRiseUpscale
       hdMaps.Add(__instance, null);
     }
 
+
+    /// <summary>Combien de fois le centrage a ete vu, pour ne pas noyer le journal.</summary>
+    private static int centred;
+
+    /// <summary>
+    /// Ramene une origine centree en unites d'origine - et le DIT, les premieres fois.
+    ///
+    /// Un graphique qui se centre le fait sur sa propre taille d'image. Or c'est NOUS
+    /// qui triplons ces tailles, pour qu'elles suivent la planche : l'origine sort donc
+    /// deja agrandie, et la compensation au dessin, qui multiplie tout par le facteur,
+    /// l'envoie une fois trop loin. Le graphique se decale alors de sa propre demi-
+    /// largeur et tourne autour de ce point au lieu de tourner sur lui-meme.
+    /// </summary>
+    private static void Center_patch(GraphicsComponent __instance)
+    {
+      // Seuls les graphiques qui LISENT la planche agrandie sont concernes : les autres
+      // se sont centres sur des dimensions d'origine, et sont deja justes.
+      if (__instance is not Image image || !HdAtlas.IsHd(image.Texture))
+      {
+        return;
+      }
+
+      Vector2 before = __instance.Origin;
+
+      __instance.Origin /= HdAtlas.SheetFactor;
+
+      if (centred < 6 && TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        centred++;
+        Logger.Info($"[HD] centrage {__instance.GetType().Name} : "
+            + $"{before.X:0.#},{before.Y:0.#} -> {__instance.Origin.X:0.#},{__instance.Origin.Y:0.#}");
+      }
+    }
 
     /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
     private static void Logical_patch(ref int __result)
