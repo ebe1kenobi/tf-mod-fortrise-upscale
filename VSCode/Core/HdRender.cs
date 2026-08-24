@@ -120,20 +120,20 @@ namespace TFModFortRiseUpscale
         harmony.Patch(setTileset, prefix: new HarmonyMethod(typeof(HdRender), nameof(Tileset_patch)));
       }
 
-      // La POSITION des tuiles se derive de leur propre largeur.
+      // NOTE : la position des tuiles ne se corrige PAS, et c'est mesure.
       //
-      // Tilemap.LoadCSV pose la tuile de la colonne n en n * tileRects[0].Width. Tripler
-      // la taille de decoupe triple donc aussi l'espacement, et le decor s'etale sur
-      // trois fois sa surface - on n'en voit qu'un neuvieme, agrandi. La compensation
-      // d'echelle corrige la taille du dessin, jamais sa position : il faut la diviser
-      // ici, sans quoi les tuiles se retrouvent de la bonne taille mais espacees du
-      // triple.
-      var drawTile = AccessTools.DeclaredMethod(typeof(Tilemap), nameof(Tilemap.DrawTile));
-
-      if (drawTile != null)
-      {
-        harmony.Patch(drawTile, prefix: new HarmonyMethod(typeof(HdRender), nameof(DrawTile_patch)));
-      }
+      // Un patche divisait ici la position par le facteur, pour compenser un decor qui
+      // s'etalait sur trois fois sa surface. Le diagnostic etait faux : cet etalement
+      // venait du grossissement general - Level.CoreRender recopiait un avant-plan deja
+      // triple a travers la matrice - et non des tuiles.
+      //
+      // Les nombres, releves au dessin : les positions entrantes valent 20 et
+      // 30/40/50/60, soit une grille de DIX pixels, la grille logique. Tilemap.LoadCSV
+      // ne suit donc pas la largeur triplee des rectangles de decoupe. Les diviser
+      // donnait un pas de 3,33 px : des tuiles de trente pixels espacees de dix, qui se
+      // chevauchaient trois pour une sur 340 px de large au lieu de 960.
+      //
+      // Seule l'ECHELLE doit etre compensee, et HdDraw s'en charge.
 
       // Les cibles intermediaires grandissent AVEC le reste, et c'est indispensable.
       //
@@ -285,23 +285,6 @@ namespace TFModFortRiseUpscale
 
       hdMaps.Remove(__instance);
       hdMaps.Add(__instance, null);
-    }
-
-    /// <summary>Et leur position redescend d'autant.</summary>
-    private static void DrawTile_patch(Tilemap __instance, ref int x, ref int y)
-    {
-      bool hd = hdMaps.TryGetValue(__instance, out _);
-
-      // Une seule ligne par forme de tuile, sinon le journal recoit les 768 tuiles
-      // d'une salle a chaque cuisson.
-      Seen($"tuile {(hd ? "HD" : "ordinaire")}"
-          + (scaling ? ", pendant AGRANDI" : ", pendant tel quel"));
-
-      if (hd)
-      {
-        x /= FACTOR;
-        y /= FACTOR;
-      }
     }
 
     /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
