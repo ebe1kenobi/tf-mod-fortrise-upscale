@@ -45,7 +45,12 @@ namespace TFModFortRiseUpscale
         if (TFModFortRiseUpscaleModule.Settings.Hd)
         {
           HdRender.Apply(__instance);
-          HdAtlas.Apply();
+
+          // Le reciblage des planches est separable du rendu agrandi : voir le reglage.
+          if (TFModFortRiseUpscaleModule.Settings.Textures)
+          {
+            HdAtlas.Apply();
+          }
         }
 
         // La capture comparative se fait ICI : la cible du jeu est complete, et rien

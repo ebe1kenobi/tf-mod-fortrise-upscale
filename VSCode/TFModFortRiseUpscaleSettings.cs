@@ -79,6 +79,18 @@ namespace TFModFortRiseUpscale
     public bool Menus { get; set; } = false;
 
     /// <summary>
+    /// Rebrancher les planches agrandies. Separe du rendu, et pas seulement pour
+    /// diagnostiquer.
+    ///
+    /// **Ce sont deux choses distinctes.** Le rendu agrandi pose les sprites sur des
+    /// fractions de pixel - le mouvement et la rotation des fleches y gagnent - sans
+    /// rien changer aux textures. Le reciblage, lui, remplace les textures. On peut
+    /// vouloir le premier sans le second : c'est gratuit en memoire, et c'est aussi la
+    /// facon de savoir laquelle des deux moities cause un defaut.
+    /// </summary>
+    public bool Textures { get; set; } = true;
+
+    /// <summary>
     /// La finesse de planche effective : celle demandee, sinon celle du rendu.
     ///
     /// Une METHODE et non une propriete, volontairement : les proprietes publiques
@@ -152,6 +164,9 @@ namespace TFModFortRiseUpscale
 
             TFModFortRiseUpscaleModule.SaveSettingsNow();
           });
+
+      settings.CreateOnOff("hd textures (restart)", Textures,
+          (x) => { Textures = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
 
       settings.CreateOnOff("hd menus (restart)", Menus,
           (x) => { Menus = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });

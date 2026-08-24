@@ -63,6 +63,14 @@ namespace TFModFortRiseUpscale
     {
       seen++;
 
+      // Un controle bon marche, de loin en loin : les coordonnees qu'on a posees sur les
+      // sous-textures d'archer y sont-elles restees. Le champ est public, donc reecrire
+      // par-dessus ne coute rien a personne et ne previent pas.
+      if ((seen & 0xFFFF) == 0)
+      {
+        HdAtlas.CheckDrift();
+      }
+
       // La compensation ne fait qu'annuler la matrice : la ou celle-ci ne s'applique
       // pas, il n'y a rien a annuler. L'etirement final vers la fenetre dessine la page
       // principale, qui a exactement la taille d'une cible agrandie - la compenser la
@@ -160,11 +168,68 @@ namespace TFModFortRiseUpscale
           + $"brutes={(plain != null ? 1 : 0) + (plainClipped != null ? 1 : 0)}");
     }
 
-    private static int traced;
+    private static int traced, outside, culprit;
+
+    /// <summary>
+    /// Detecte le SYMPTOME plutot qu'une cause supposee : une lecture hors planche.
+    ///
+    /// Un sprite invisible est un sprite dont le rectangle source sort de sa texture -
+    /// quelle qu'en soit la raison. Apres quatre hypotheses fausses sur le mecanisme,
+    /// c'est le fait lui-meme qu'il faut observer : les nombres diront ce qu'aucune
+    /// deduction n'a su trouver.
+    /// </summary>
+    private static void CheckBounds(Texture2D texture, Rectangle? source)
+    {
+      if (texture == null || !source.HasValue || outside >= 8
+          || !TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        return;
+      }
+
+      Rectangle s = source.Value;
+
+      // La zone ou les archers vont lire par erreur, relevee sur la planche temoin :
+      // corpses/pink_alt/normal, en 2298,4389. On demande la pile d'appel LA, une fois.
+      if (culprit == 0 && HdAtlas.IsHd(texture)
+          && s.X >= 2298 && s.X < 2514 && s.Y >= 4389 && s.Y < 4449)
+      {
+        culprit = 1;
+        Logger.Error($"[HD] QUI dessine dans les cadavres : source {s.X},{s.Y} "
+            + $"{s.Width}x{s.Height}\n{Environment.StackTrace}");
+      }
+
+      bool inside = s.Left >= 0 && s.Top >= 0
+          && s.Right <= texture.Width && s.Bottom <= texture.Height;
+
+      // Dans la planche ne suffit pas : encore faut-il tomber sur une image ATTRIBUEE.
+      bool onSprite = !HdAtlas.IsHd(texture) || HdAtlas.Attributed(s);
+
+      if (inside && onSprite)
+      {
+        return;
+      }
+
+      outside++;
+
+      // Une seule pile d'appel suffit, et elle coute cher : c'est elle qui nomme le
+      // code fautif au lieu de nous laisser deviner quel mecanisme est en cause.
+      if (outside == 1)
+      {
+        Logger.Error("[HD] pile d'appel de la premiere lecture fautive :\n"
+            + Environment.StackTrace);
+      }
+
+      Logger.Error($"[HD] LECTURE VIDE ({outside}) : source {s.X},{s.Y} {s.Width}x{s.Height}"
+          + $" dans une texture {texture.Width}x{texture.Height}"
+          + $" | dans les bords={inside} sur une image={onSprite}"
+          + $" | planche HD={HdAtlas.IsHd(texture)}");
+    }
 
     private static void VectorScale_patch(Texture2D texture, ref Vector2 position,
         ref Rectangle? sourceRectangle, ref Vector2 origin, ref Vector2 scale)
     {
+      CheckBounds(texture, sourceRectangle);
+
       int d = Divisor(texture);
 
       if (d == 0)

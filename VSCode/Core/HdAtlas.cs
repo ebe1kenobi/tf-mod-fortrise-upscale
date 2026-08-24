@@ -46,7 +46,7 @@ namespace TFModFortRiseUpscale
     /// noms sans tenir compte de la casse. 'bgAtlas' tombe ainsi sur 'BGAtlas', qu'une
     /// simple minuscule initiale aurait manque.
     /// </summary>
-    private static readonly string[] Candidates = ["atlas", "bgAtlas", "bossAtlas"];
+    private static readonly string[] Candidates = ["atlas"];
 
     /// <summary>
     /// L'atlas des menus, a part parce que le choix est esthetique et non technique.
@@ -75,6 +75,80 @@ namespace TFModFortRiseUpscale
     private static readonly HashSet<Monocle.Texture> hdWrapped = new HashSet<Monocle.Texture>();
 
     private static bool tried;
+
+    /// <summary>Les sous-textures deja recablees, pour detecter un partage entre atlas.</summary>
+    private static readonly HashSet<Subtexture> seen = new HashSet<Subtexture>();
+
+    private static int clashes;
+
+    /// <summary>
+    /// Quelques sous-textures d'archer et les coordonnees qu'on leur a posees.
+    ///
+    /// **Pour verifier qu'elles y sont restees.** Le rectangle de decoupe est un CHAMP
+    /// public : n'importe qui peut le reecrire apres nous, et rien ne le signale. S'il
+    /// revenait aux coordonnees d'origine pendant que la texture reste la notre, le
+    /// sprite lirait une zone vide de la grande planche - invisible, avec un bout d'une
+    /// autre image la ou il tombe juste. C'est le symptome decrit.
+    /// </summary>
+    private static readonly List<(string Name, Subtexture Sub, Rectangle Posee)> samples = new();
+
+    private static bool drifted;
+
+    /// <summary>
+    /// Carte grossiere des zones REELLEMENT attribuees dans la planche principale.
+    ///
+    /// **Un rectangle peut etre dans la planche sans etre sur une image.** La
+    /// verification des bords ne voyait que les debordements ; une decoupe qui tombe
+    /// entre deux sprites, ou sur une zone vide, y passait pour valide. Or c'est
+    /// exactement ce que donne un sprite invisible avec des debris : il lit du vide, et
+    /// parfois le bord d'une image voisine.
+    ///
+    /// Une case de 64 texels suffit a le detecter et se teste en temps constant, ce qui
+    /// permet de le faire au fil du dessin sans ralentir le jeu.
+    /// </summary>
+    private const int CELL = 64;
+
+    private static bool[,] occupied;
+
+    /// <summary>Cette lecture tombe-t-elle sur une image attribuee.</summary>
+    public static bool Attributed(Rectangle source)
+    {
+      if (occupied == null)
+      {
+        return true;
+      }
+
+      int cx = (source.X + source.Width / 2) / CELL;
+      int cy = (source.Y + source.Height / 2) / CELL;
+
+      if (cx < 0 || cy < 0 || cx >= occupied.GetLength(0) || cy >= occupied.GetLength(1))
+      {
+        return false;
+      }
+
+      return occupied[cx, cy];
+    }
+
+    /// <summary>Les coordonnees posees ont-elles ete reecrites depuis.</summary>
+    public static void CheckDrift()
+    {
+      if (drifted || samples.Count == 0)
+      {
+        return;
+      }
+
+      foreach ((string name, Subtexture sub, Rectangle posee) in samples)
+      {
+        if (sub.Rect != posee)
+        {
+          drifted = true;
+
+          Logger.Error($"[HD] DERIVE : {name} etait en {posee.X},{posee.Y} "
+              + $"{posee.Width}x{posee.Height}, elle est en {sub.Rect.X},{sub.Rect.Y} "
+              + $"{sub.Rect.Width}x{sub.Rect.Height}");
+        }
+      }
+    }
 
     /// <summary>L'enveloppe de l'atlas principal, pour le diagnostic.</summary>
     public static Monocle.Texture Sheet { get; private set; }
@@ -398,11 +472,49 @@ namespace TFModFortRiseUpscale
             continue;
           }
 
+          // Une meme sous-texture partagee par DEUX atlas serait recablee deux fois, la
+          // seconde vers une planche qui ne la contient pas : elle lirait alors des
+          // coordonnees appartenant a une autre image. C'est exactement ce que donne un
+          // sprite invisible avec des debris.
+          if (!seen.Add(pair.Value))
+          {
+            clashes++;
+
+            if (clashes <= 6)
+            {
+              Logger.Error($"[HD] COLLISION ({clashes}) : {pair.Key} deja recablee, "
+                  + $"{plate.Stem} la reprend");
+            }
+          }
+
           pair.Value.Rect = rect;
 
           using (var data = DynamicData.For(pair.Value))
           {
             data.Set("Texture", plate.Sheet);
+          }
+
+          // Quelques archers gardes en temoin : ce sont eux qui disparaissent.
+          if (samples.Count < 6 && pair.Key.StartsWith("player/"))
+          {
+            samples.Add((pair.Key, pair.Value, rect));
+          }
+
+          if (plate.Name == "atlas")
+          {
+            occupied ??= new bool[texture.Width / CELL + 1, texture.Height / CELL + 1];
+
+            for (int cx = rect.X / CELL; cx <= (rect.Right - 1) / CELL; cx++)
+            {
+              for (int cy = rect.Y / CELL; cy <= (rect.Bottom - 1) / CELL; cy++)
+              {
+                if (cx >= 0 && cy >= 0
+                    && cx < occupied.GetLength(0) && cy < occupied.GetLength(1))
+                {
+                  occupied[cx, cy] = true;
+                }
+              }
+            }
           }
 
           moved++;

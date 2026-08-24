@@ -309,14 +309,102 @@ namespace TFModFortRiseUpscale
     {
       // La DECOUPE suit la planche, pas la finesse du rendu : c'est la planche qui dit
       // combien de texels occupe une image.
-      if (HdAtlas.IsHd(__instance?.Texture))
+      if (!HdAtlas.IsHd(__instance?.Texture))
       {
-        int a = HdAtlas.SheetFactor;
+        // **Le sens INVERSE, et c'est lui qui rendait les archers invisibles.**
+        //
+        // Un sprite peut naitre sur la texture D'ORIGINE avec des tailles d'image deja
+        // triplees : elles survivent dans les donnees partagees d'un match a l'autre,
+        // alors que le sprite, lui, renait ailleurs. Il decoupe alors des cases trois
+        // fois trop grandes dans une planche qui ne l'est pas, lit hors limites et
+        // disparait - avec des debris la ou la lecture deborde.
+        //
+        // Mesure au second match : image 60x120 - soit 20 et 40 tripls - sur une texture
+        // de 2048x2048, celle du jeu. On les ramene a l'echelle de LEUR planche.
+        // TOUT sprite ne au dehors, sans seuil : c'est la piste du moment. Un sprite non
+        // reconnu garde des images a la taille d'origine alors que sa case dans la
+        // planche est trois fois plus grande - il n'affiche que son coin superieur
+        // gauche, soit le haut de la tete pour un archer.
+        if (HdAtlas.Live && __instance?.Texture != null && frameWidth > 0 && missed < 20)
+        {
+          missed++;
+          Texture2D t2d = __instance.Texture.Texture2D;
 
-        frameWidth *= a;
-        frameHeight *= a;
-        frameSep *= a;
+          Logger.Error($"[HD] NON RECONNU ({missed}) {__instance.GetType().Name} : "
+              + $"image {frameWidth}x{frameHeight}, texture "
+              + $"{(t2d == null ? "nulle" : t2d.Width + "x" + t2d.Height)}, "
+              + $"rect {__instance.Texture.Rect.X},{__instance.Texture.Rect.Y} "
+              + $"{__instance.Texture.Rect.Width}x{__instance.Texture.Rect.Height}");
+        }
+
+        int back = HdAtlas.SheetFactor;
+
+        // **Le critere est la DIVISIBILITE, pas une taille.** Un seuil a trente-deux
+        // texels laissait passer toutes les petites images : 10x10 devenu 30x30 restait
+        // triple sur une planche qui ne l'est pas, et le sprite n'affichait qu'un
+        // neuvieme de lui-meme - son coin superieur gauche. Une taille d'origine
+        // rarement divisible par le facteur, elle, se reconnait sans seuil arbitraire.
+        if (HdAtlas.Live && frameWidth > 0 && frameHeight > 0
+            && frameWidth % back == 0 && frameHeight % back == 0)
+        {
+          missed++;
+
+          if (missed <= 6)
+          {
+            Logger.Info($"[HD] image d'une autre echelle ({missed}) : "
+                + $"{frameWidth}x{frameHeight} ramenee a "
+                + $"{frameWidth / back}x{frameHeight / back} sur la planche d'origine");
+          }
+
+          frameWidth /= back;
+          frameHeight /= back;
+          frameSep /= back;
+        }
+
+        return;
       }
+
+      int a = HdAtlas.SheetFactor;
+
+      // **Une image ne se triple qu'UNE fois, et il faut le garantir.**
+      //
+      // Mesure au second match : des images arrivaient a 36x36 et 36x60, soit 12 et 20
+      // deja triples, et se faisaient tripler encore - 108 et 180 texels, largement hors
+      // de leur case. Les archers devenaient invisibles, avec des debris la ou la
+      // lecture debordait. Le jeu recree ses sprites en recopiant les tailles d'un
+      // sprite vivant, deja traite par nous.
+      //
+      // On retient donc ce qu'on a deja touche. Une table a references faibles : un
+      // sprite oublie par le jeu s'efface d'elle-meme, sans nous obliger a savoir quand
+      // une manche se termine - ce que Monocle ne dit pas.
+      if (done.TryGetValue(__instance, out _))
+      {
+        return;
+      }
+
+      // La table ne rattrape que la RE-initialisation d'un meme objet. Quand le jeu
+      // fabrique un objet NEUF en recopiant les tailles d'un sprite deja traite - le cas
+      // de SpritePart - il faut reconnaitre la valeur elle-meme. Les images d'archer de
+      // TowerFall tiennent en une vingtaine de texels ; au-dela de trente-deux et
+      // divisible par le facteur, la valeur porte deja l'agrandissement.
+      if ((frameWidth > 32 || frameHeight > 32) && frameWidth % a == 0 && frameHeight % a == 0)
+      {
+        sliced++;
+
+        if (sliced <= 6)
+        {
+          Logger.Info($"[HD] decoupe deja faite ({sliced}) {__instance.GetType().Name} : "
+              + $"{frameWidth}x{frameHeight} laisse tel quel");
+        }
+
+        return;
+      }
+
+      done.Add(__instance, null);
+
+      frameWidth *= a;
+      frameHeight *= a;
+      frameSep *= a;
     }
 
     /// <summary>Les planches de tuiles qui lisent la planche agrandie.</summary>
@@ -345,6 +433,19 @@ namespace TFModFortRiseUpscale
 
     /// <summary>Combien de fois le centrage a ete vu, pour ne pas noyer le journal.</summary>
     private static int centred;
+
+    /// <summary>Decoupes anormales, et sprites nes hors de la planche agrandie.</summary>
+    private static int sliced, missed;
+
+    /// <summary>
+    /// Les graphiques dont on a deja triple les images.
+    ///
+    /// A references faibles : un sprite oublie par le jeu s'efface de lui-meme. Sans
+    /// cela il faudrait savoir quand une manche se termine, et Monocle ne le dit pas -
+    /// il n'appelle ni Removed ni ne vide la scene.
+    /// </summary>
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, object>
+        done = new System.Runtime.CompilerServices.ConditionalWeakTable<Image, object>();
 
     /// <summary>
     /// Ramene une origine centree en unites d'origine - et le DIT, les premieres fois.
