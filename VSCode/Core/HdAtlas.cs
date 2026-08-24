@@ -118,7 +118,7 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public static void Hold(IModContent content)
     {
-      int wanted = TFModFortRiseUpscaleModule.Settings.EffectiveSheetScale;
+      int wanted = TFModFortRiseUpscaleModule.Settings.EffectiveSheetScale();
       string method = TFModFortRiseUpscaleModule.Settings.Method;
 
       var names = new List<string>(Candidates);

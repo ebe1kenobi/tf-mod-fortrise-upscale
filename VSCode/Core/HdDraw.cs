@@ -162,8 +162,8 @@ namespace TFModFortRiseUpscale
 
     private static int traced;
 
-    private static void VectorScale_patch(Texture2D texture, ref Rectangle? sourceRectangle,
-        ref float rotation, ref Vector2 origin, ref Vector2 scale)
+    private static void VectorScale_patch(Texture2D texture, ref Vector2 position,
+        ref Rectangle? sourceRectangle, ref Vector2 origin, ref Vector2 scale)
     {
       int d = Divisor(texture);
 
@@ -172,24 +172,20 @@ namespace TFModFortRiseUpscale
         return;
       }
 
-      // L'origine est-elle en texels D'ORIGINE ou deja en texels HD ?
-      //
-      // On la multiplie par le facteur, ce qui suppose qu'elle a ete calculee avant le
-      // rebranchement. Un graphique qui la recalcule a chaque image la lit sur une
-      // sous-texture DEJA agrandie : on la multiplierait alors une fois de trop, le
-      // sprite se decalerait et sa rotation orbiterait autour d'un point lointain.
-      // La comparer a la taille de la source repond sans ambiguite.
-      if (traced < 6 && rotation != 0f && sourceRectangle.HasValue
+      // Ce qui se dessine PAR-DESSUS le jeu, dans la fenetre, est invisible aux
+      // captures : c'est la seule facon de l'observer.
+      if (traced < 8 && HdRender.InPost && sourceRectangle.HasValue
           && TFModFortRiseUpscaleModule.Settings.Diagnostic)
       {
         traced++;
 
+        Monocle.Screen screen = Monocle.Engine.Instance?.Screen;
         Rectangle s = sourceRectangle.Value;
 
-        Logger.Info($"[HD] rotation : source {s.Width}x{s.Height}, origine "
-            + $"{origin.X:0.#},{origin.Y:0.#} - moitie de la source = "
-            + $"{s.Width / 2f:0.#},{s.Height / 2f:0.#}, moitie divisee par {d} = "
-            + $"{s.Width / 2f / d:0.#},{s.Height / 2f / d:0.#}");
+        Logger.Info($"[HD] post : pos {position.X:0.#},{position.Y:0.#}"
+            + $" source {s.Width}x{s.Height} origine {origin.X:0.#},{origin.Y:0.#}"
+            + $" echelle {scale.X:0.##} | ecran largeur {screen?.Width} "
+            + $"echelle {screen?.Scale:0.##} zone {screen?.DrawRect}");
       }
 
       origin *= d;

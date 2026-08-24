@@ -385,11 +385,30 @@ namespace TFModFortRiseUpscale
       }
     }
 
+    /// <summary>
+    /// Pose l'agrandissement sur la matrice du lot - et l'ORDRE compte, dans les deux
+    /// sens selon la phase.
+    ///
+    /// **Pour le monde**, la matrice du jeu est celle de la camera, exprimee en unites
+    /// logiques : on veut (p - camera) x facteur, donc l'agrandissement vient APRES.
+    ///
+    /// **Pour PostScreen**, la matrice met a l'echelle PUIS translate des bandes
+    /// laterales - une translation en pixels de FENETRE, qui ne doit pas etre agrandie.
+    /// L'agrandissement doit donc venir AVANT, pour ne rattraper que la division de
+    /// Screen.Scale.
+    ///
+    /// Mesure qui l'a etabli : zone de dessin {X:200, largeur 1200}, position demandee
+    /// 160, echelle d'ecran 1,25. Dans le mauvais ordre, (160 x 1,25 + 200) x 3 = 1200
+    /// au lieu de 160 x 3,75 + 200 = 800 - un decalage de 400 pixels vers la droite, et
+    /// c'est exactement ce qu'on voyait sur le nom du niveau et le FIGHT.
+    /// </summary>
     private static bool Begin_patch(ref Matrix transformMatrix)
     {
       if (Live && scaling)
       {
-        transformMatrix *= Blowup;
+        transformMatrix = InPost
+            ? Blowup * transformMatrix
+            : transformMatrix * Blowup;
       }
 
       return true;
@@ -465,6 +484,7 @@ namespace TFModFortRiseUpscale
     public static void BeginBlit()
     {
       scaling = false;
+      InPost = false;
     }
 
     /// <summary>
@@ -487,7 +507,18 @@ namespace TFModFortRiseUpscale
     public static void EndBlit()
     {
       scaling = true;
+      InPost = true;
     }
+
+    /// <summary>
+    /// Vrai pendant PostScreen : entre l'etirement final et les panneaux lateraux.
+    ///
+    /// C'est la fenetre ou la scene dessine ce qui flotte au-dessus du jeu - FIGHT, le
+    /// nom du niveau, les aides, le menu pause. Rien de tout cela ne passe par la cible
+    /// du jeu, donc rien ne s'en voit dans une capture : pour l'observer il faut le
+    /// mesurer au vol.
+    /// </summary>
+    public static bool InPost { get; private set; }
 
     /// <summary>
     /// Agrandit la cible du jeu. Appele une fois, quand la carte graphique existe.

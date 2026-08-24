@@ -78,8 +78,17 @@ namespace TFModFortRiseUpscale
     /// </summary>
     public bool Menus { get; set; } = false;
 
-    /// <summary>La finesse de planche effective : celle demandee, sinon celle du rendu.</summary>
-    public int EffectiveSheetScale => SheetScale > 0 ? SheetScale : Scale;
+    /// <summary>
+    /// La finesse de planche effective : celle demandee, sinon celle du rendu.
+    ///
+    /// Une METHODE et non une propriete, volontairement : les proprietes publiques
+    /// partent dans le fichier de reglages, et une valeur calculee qui s'y ecrit devient
+    /// un faux reglage qu'on finira par relire comme vrai.
+    /// </summary>
+    public int EffectiveSheetScale()
+    {
+      return SheetScale > 0 ? SheetScale : Scale;
+    }
 
     private static readonly string[] SheetNames = ["auto", "x2", "x3", "x4", "x5", "x6"];
 
