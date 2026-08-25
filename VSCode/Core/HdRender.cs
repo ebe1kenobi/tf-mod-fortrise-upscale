@@ -606,6 +606,18 @@ namespace TFModFortRiseUpscale
     private static readonly Dictionary<(int, int), (int W, int H)> vanilla = new();
 
     /// <summary>
+    /// Taille d'image d'origine, indexee par la FORME de la bande.
+    ///
+    /// Recours quand la case exacte n'a jamais ete decoupee. Les bandes de meme
+    /// dimension appartiennent a une meme famille - les tetes entre elles, les corps
+    /// entre eux - et partagent donc leur decoupage.
+    /// </summary>
+    private static readonly Dictionary<(int, int), (int W, int H)> byShape = new();
+
+    /// <summary>Toutes les tailles d'image d'origine rencontrees.</summary>
+    private static readonly HashSet<(int, int)> seenSizes = new();
+
+    /// <summary>
     /// Associe la taille d'origine a sa case, une fois le decoupage fait.
     ///
     /// Au prefixe on connait la taille mais pas la case ; les rectangles n'existent pas
@@ -633,6 +645,24 @@ namespace TFModFortRiseUpscale
       }
 
       vanilla[(rects[0].X, rects[0].Y)] = (w, h);
+
+      // **Indexee AUSSI par la forme de la bande.** Les tetes d'archers, les cadavres,
+      // les corps partagent chacun une meme taille de bande : une seule decoupee
+      // renseigne toutes ses semblables. Sans cela, un archer dont la bande n'a jamais
+      // ete presentee cette session reste sans tete - vu en jeu au troisieme match,
+      // sur player/head/Crown0.
+      if (HdAtlas.RectAt(__instance.Texture.Texture2D, rects[0], out Rectangle band))
+      {
+        byShape[(band.Width, band.Height)] = (w, h);
+      }
+
+      // **Et le catalogue des tailles d'image vues.** Dernier recours, et le plus large :
+      // les bandes different d'un archer a l'autre - 612 pixels pour l'un, 468 pour
+      // l'autre - mais TOUS les corps se decoupent en cases de meme taille. Un archer
+      // jamais joue de la session n'a donc ni sa case ni sa forme connues, alors que sa
+      // taille d'image, elle, l'est depuis longtemps. Vu en jeu : deux archers neufs
+      // n'affichaient que leur tete, les tetes ayant toutes la meme forme de bande.
+      seenSizes.Add((w, h));
     }
 
     /// <summary>
@@ -689,11 +719,70 @@ namespace TFModFortRiseUpscale
     /// C'est le point de passage OBLIGE : tout graphique du jeu sort de la, qu'il soit
     /// fabrique ou recycle. Le rendu, lui, ne nous parvenait jamais pour un archer.
     /// </summary>
-    private static void Made_patch(object __result)
+    private static void Made_patch(SpriteData __instance, string id, object __result)
     {
-      if (Live && __result is Image made)
+      if (!Live || __result is not Image made)
       {
-        Swap_patch(made);
+        return;
+      }
+
+      // **La taille d'origine se LIT dans les donnees du jeu.**
+      //
+      // Elle y est ecrite noir sur blanc, par sprite : FrameWidth et FrameHeight. Toute
+      // la cascade de recours qui precede - case exacte, forme de bande, catalogue des
+      // tailles - devinait ce que le fichier dit. Et elle laissait passer des cas :
+      // chaque archer jamais joue de la session gardait une tete, un arc ou un corps
+      // tronque, selon la famille deja rencontree.
+      //
+      // On la lit ici parce que l'identifiant du sprite n'existe qu'a la fabrique. Une
+      // panne de lecture retombe sur la cascade, qui reste en second rideau.
+      try
+      {
+        Dictionary<string, System.Xml.XmlElement> defs = __instance?.GetSprites();
+
+        if (defs != null && id != null && defs.TryGetValue(id, out System.Xml.XmlElement xml))
+        {
+          int fw = Number(xml, "FrameWidth");
+          int fh = Number(xml, "FrameHeight");
+
+          if (fw > 0 && fh > 0)
+          {
+            Learn(made, fw, fh);
+          }
+        }
+      }
+      catch (Exception)
+      {
+        // Donnees illisibles : la cascade prend le relais.
+      }
+
+      Swap_patch(made);
+    }
+
+    private static int Number(System.Xml.XmlElement xml, string tag)
+    {
+      System.Xml.XmlElement child = xml?[tag];
+
+      return child != null && int.TryParse(child.InnerText, out int value) ? value : 0;
+    }
+
+    /// <summary>Retient la taille d'origine de ce sprite, par sa case.</summary>
+    private static void Learn(Image sprite, int w, int h)
+    {
+      Rectangle[] rects = sprite is Sprite<int> i ? i.FrameRects
+          : sprite is Sprite<string> t ? t.FrameRects : null;
+
+      if (rects == null || rects.Length == 0)
+      {
+        return;
+      }
+
+      vanilla[(rects[0].X, rects[0].Y)] = (w, h);
+      seenSizes.Add((w, h));
+
+      if (HdAtlas.RectAt(sprite.Texture?.Texture2D, rects[0], out Rectangle band))
+      {
+        byShape[(band.Width, band.Height)] = (w, h);
       }
     }
 
@@ -763,10 +852,18 @@ namespace TFModFortRiseUpscale
       // La seule donnee exterieure fiable est la taille d'image D'ORIGINE, que le jeu
       // nous montre a la seule initialisation de la session (voir Frames_patch). Si la
       // grille courante lui est identique, elle n'a pas ete agrandie : on la multiplie.
-      if (!vanilla.TryGetValue((whole.X, whole.Y), out (int W, int H) origin))
+      if (!vanilla.TryGetValue((whole.X, whole.Y), out (int W, int H) origin)
+          && !byShape.TryGetValue((whole.Width, whole.Height), out origin))
       {
-        Why($"taille d'origine inconnue pour la case en {whole.X},{whole.Y}");
-        return;
+        // Dernier recours : la taille courante est-elle une taille d'origine connue ?
+        if (!seenSizes.Contains((rects[0].Width, rects[0].Height)))
+        {
+          Why($"taille d'origine inconnue pour la case en {whole.X},{whole.Y} "
+              + $"({whole.Width}x{whole.Height}), cases de {rects[0].Width}x{rects[0].Height}");
+          return;
+        }
+
+        origin = (rects[0].Width, rects[0].Height);
       }
 
       if (rects[0].Width != origin.W || rects[0].Height != origin.H)
