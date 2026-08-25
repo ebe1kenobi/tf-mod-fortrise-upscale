@@ -168,7 +168,113 @@ namespace TFModFortRiseUpscale
           + $"brutes={(plain != null ? 1 : 0) + (plainClipped != null ? 1 : 0)}");
     }
 
-    private static int traced, outside, culprit;
+    private static int traced, outside, culprit, regridded;
+
+    /// <summary>
+    /// Remet a l'echelle une decoupe restee a la mesure du jeu sur une planche agrandie.
+    ///
+    /// **Corriger AU DESSIN, apres avoir cherche en vain qui pose ces decoupes.** Le
+    /// decoupage n'est presente qu'une fois par session, SwapSubtexture n'est jamais
+    /// appele, et les cases arrivent pourtant a douze texels dans une planche qui en
+    /// reserve trente-six. Peu importe desormais d'ou elles viennent : le dessin est le
+    /// seul endroit par ou tout passe.
+    ///
+    /// **Le critere est EXACT, et c'est ce qui le distingue des precedents.** On agrandit
+    /// la lecture autour de l'origine de sa case, puis l'on regarde si elle tient encore
+    /// dedans. Une decoupe restee a la mesure du jeu couvre un tiers de la case : la
+    /// tripler la fait tenir tout juste. Une decoupe deja juste couvre toute la case :
+    /// la tripler la ferait deborder, et l'on n'y touche pas. Aucun seuil, aucune
+    /// divisibilite, aucun pari - la case elle-meme rend le verdict.
+    /// </summary>
+    private static void Regrid(Texture2D texture, ref Rectangle? sourceRectangle)
+    {
+      if (!sourceRectangle.HasValue || !HdAtlas.RectAt(texture, sourceRectangle.Value, out Rectangle home))
+      {
+        return;
+      }
+
+      int f = HdAtlas.SheetFactor;
+      Rectangle s = sourceRectangle.Value;
+
+      var grown = new Rectangle(
+          home.X + (s.X - home.X) * f,
+          home.Y + (s.Y - home.Y) * f,
+          s.Width * f,
+          s.Height * f);
+
+      if (grown.Right > home.Right || grown.Bottom > home.Bottom
+          || grown.X < home.X || grown.Y < home.Y)
+      {
+        return;
+      }
+
+      sourceRectangle = grown;
+
+      if (regridded < 4 && TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        regridded++;
+        Logger.Info($"[HD] decoupe remise a l'echelle : {s.Width}x{s.Height} en {s.X},{s.Y} "
+            + $"-> {grown.Width}x{grown.Height} en {grown.X},{grown.Y} "
+            + $"(case {home.Width}x{home.Height} en {home.X},{home.Y})");
+      }
+    }
+
+    private static int playerDraws, ticks, shown;
+
+    /// <summary>
+    /// Compte les lectures qui visent une case d'archer, et le dit chaque seconde.
+    ///
+    /// **C'est la question qu'aucune des huit tentatives n'avait posee.** On a cherche
+    /// pourquoi l'archer lisait au mauvais endroit, sans jamais verifier qu'il lisait.
+    /// Un sprite invisible peut aussi bien viser du vide que ne pas etre dessine du
+    /// tout, et ce sont deux pannes sans rapport - l'une est un probleme de
+    /// coordonnees, l'autre un probleme d'entite ou de visibilite.
+    ///
+    /// Un chiffre par seconde suffit a trancher : beaucoup au premier match, zero au
+    /// second, et l'on saura enfin de quel cote chercher.
+    /// </summary>
+    private static void CountPlayers(Texture2D texture, Rectangle? source,
+        Vector2 position, Vector2 origin, Vector2 scale)
+    {
+      if (!TFModFortRiseUpscaleModule.Settings.Diagnostic || !source.HasValue)
+      {
+        return;
+      }
+
+      if (HdAtlas.LooksLikePlayer(texture, source.Value))
+      {
+        playerDraws++;
+
+        // **Les parametres exacts d'un dessin de corps, deux par intervalle.**
+        //
+        // Le compteur a montre que l'archer EST dessine au second match, au bon endroit
+        // de la bonne planche - donc ce n'est pas une affaire de coordonnees de source.
+        // Restent la position, l'echelle et l'origine : un sprite compense deux fois
+        // sortirait a un neuvieme de sa taille, ce qui donnerait exactement les menus
+        // debris decrits a hauteur de tete. Ces trois nombres tranchent.
+        if (shown < 2)
+        {
+          shown++;
+
+          Rectangle s = source.Value;
+
+          Logger.Info($"[HD] corps : pos {position.X:0.#},{position.Y:0.#} "
+              + $"source {s.X},{s.Y} {s.Width}x{s.Height} "
+              + $"origine {origin.X:0.#},{origin.Y:0.#} echelle {scale.X:0.###}");
+        }
+      }
+
+      // Soixante images : une ligne par seconde, quel que soit le nombre de dessins.
+      if (++ticks < 60 * 400)
+      {
+        return;
+      }
+
+      ticks = 0;
+      shown = 0;
+      Logger.Info($"[HD] archers dessines : {playerDraws} lectures sur une case d'archer");
+      playerDraws = 0;
+    }
 
     /// <summary>
     /// Detecte le SYMPTOME plutot qu'une cause supposee : une lecture hors planche.
@@ -202,7 +308,7 @@ namespace TFModFortRiseUpscale
           && s.Right <= texture.Width && s.Bottom <= texture.Height;
 
       // Dans la planche ne suffit pas : encore faut-il tomber sur une image ATTRIBUEE.
-      bool onSprite = !HdAtlas.IsHd(texture) || HdAtlas.Attributed(s);
+      bool onSprite = !HdAtlas.IsHd(texture) || HdAtlas.Attributed(texture, s);
 
       if (inside && onSprite)
       {
@@ -229,6 +335,7 @@ namespace TFModFortRiseUpscale
         ref Rectangle? sourceRectangle, ref Vector2 origin, ref Vector2 scale)
     {
       CheckBounds(texture, sourceRectangle);
+      CountPlayers(texture, sourceRectangle, position, origin, scale);
 
       int d = Divisor(texture);
 

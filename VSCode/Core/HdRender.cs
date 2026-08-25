@@ -110,6 +110,28 @@ namespace TFModFortRiseUpscale
         harmony.Patch(setTarget, postfix: new HarmonyMethod(typeof(HdRender), nameof(Target_post)));
       }
 
+      // **Le vrai point d'accroche : SwapSubtexture, et non Initialize.**
+      //
+      // Mesure : la decoupe du corps d'archer n'est presentee QU'UNE fois par session,
+      // pendant LevelLoaderXML, et jamais aux matchs suivants - qui dessinent pourtant
+      // des archers. Le jeu ne refabrique donc pas ses sprites : il REBRANCHE un sprite
+      // existant sur une autre sous-texture, sans repasser par le decoupage. Toutes les
+      // tentatives precedentes cherchaient a mieux decider QUAND tripler ; la question
+      // etait OU accrocher.
+      // On repare la GRILLE juste avant qu'elle ne serve, et non a la naissance du
+      // sprite : c'est le seul moment ou l'on est certain de passer, quel que soit le
+      // chemin par lequel le jeu a fabrique ou recycle ce sprite.
+      foreach (Type closed in new[] { typeof(Sprite<string>), typeof(Sprite<int>) })
+      {
+        foreach (MethodInfo render in AccessTools.GetDeclaredMethods(closed))
+        {
+          if (render.Name == "Render")
+          {
+            harmony.Patch(render, prefix: new HarmonyMethod(typeof(HdRender), nameof(Swap_patch)));
+          }
+        }
+      }
+
       // Les DEUX decoupages suivent la planche, et il en faut bien deux.
       //
       // Les tailles d'images sont ecrites en taille 1, dans les fichiers SpriteData
@@ -335,6 +357,21 @@ namespace TFModFortRiseUpscale
               + $"{(t2d == null ? "nulle" : t2d.Width + "x" + t2d.Height)}, "
               + $"rect {__instance.Texture.Rect.X},{__instance.Texture.Rect.Y} "
               + $"{__instance.Texture.Rect.Width}x{__instance.Texture.Rect.Height}");
+
+          // **La pile d'appel, dans une SALLE et non dans un menu.**
+          //
+          // Un premier essai se declenchait des trente texels : il a tire sur un portrait
+          // d'archer du rollcall, dont la taille legitime de 60x120 est exactement celle
+          // d'un corps d'archer triple. La coincidence est facheuse et elle a coute une
+          // fausse piste, alors que la distinction est simple - le defaut se produit
+          // pendant une manche, pas dans un menu.
+          if (!blamed && frameWidth >= 30 && frameWidth % HdAtlas.SheetFactor == 0
+              && Engine.Instance?.Scene is TowerFall.Level)
+          {
+            blamed = true;
+            Logger.Error($"[HD] fabrique EN SALLE, image {frameWidth}x{frameHeight} :\n"
+                + System.Environment.StackTrace);
+          }
         }
 
         int back = HdAtlas.SheetFactor;
@@ -366,6 +403,19 @@ namespace TFModFortRiseUpscale
 
       int a = HdAtlas.SheetFactor;
 
+      // **Compte les decoupes de CORPS d'archer, avec la scene ou elles ont lieu.**
+      //
+      // Le relevé au dessin montre 36x60 au premier match et 12x20 aux suivants, sans
+      // qu'aucune ligne "non reconnu" n'accompagne le second cas. Le sprite n'est donc
+      // ni refuse ni mal traite : il n'est jamais PRESENTE. Ce compteur le prouve ou
+      // l'infirme - si le premier match en compte et pas les suivants, le jeu reutilise
+      // un sprite fabrique avant notre rebranchement et ne le reinitialise plus.
+      if (frameWidth == 12 && frameHeight == 20)
+      {
+        Logger.Info($"[HD] decoupe de corps presentee, scene "
+            + $"{Engine.Instance?.Scene?.GetType().Name ?? "aucune"}");
+      }
+
       // **Une image ne se triple qu'UNE fois, et il faut le garantir.**
       //
       // Mesure au second match : des images arrivaient a 36x36 et 36x60, soit 12 et 20
@@ -377,16 +427,19 @@ namespace TFModFortRiseUpscale
       // On retient donc ce qu'on a deja touche. Une table a references faibles : un
       // sprite oublie par le jeu s'efface d'elle-meme, sans nous obliger a savoir quand
       // une manche se termine - ce que Monocle ne dit pas.
-      if (done.TryGetValue(__instance, out _))
-      {
-        return;
-      }
-
-      // La table ne rattrape que la RE-initialisation d'un meme objet. Quand le jeu
-      // fabrique un objet NEUF en recopiant les tailles d'un sprite deja traite - le cas
-      // de SpritePart - il faut reconnaitre la valeur elle-meme. Les images d'archer de
-      // TowerFall tiennent en une vingtaine de texels ; au-dela de trente-deux et
-      // divisible par le facteur, la valeur porte deja l'agrandissement.
+      // **On ne retient PLUS quels sprites ont ete traites, et c'est le correctif.**
+      //
+      // Une table a references faibles gardait les objets deja triples. Mais le jeu
+      // REUTILISE le meme sprite d'un match a l'autre en le reinitialisant avec les
+      // valeurs d'origine : on le reconnaissait, on refusait de le tripler, et il
+      // restait a l'echelle du jeu sur une planche qui ne l'est pas. Mesure au second
+      // match : source de 12x20 la ou la planche en reserve 36x60 - le coin superieur
+      // gauche de la case, soit la tete et l'epaule, puis reduit encore d'un tiers par
+      // la compensation. Quatre pixels de large.
+      //
+      // Seule la VALEUR compte, jamais l'identite de l'objet : une taille d'origine
+      // depasse rarement une vingtaine de texels, et n'est presque jamais divisible par
+      // le facteur. Ce critere-la ne se trompe pas de question.
       if ((frameWidth > 32 || frameHeight > 32) && frameWidth % a == 0 && frameHeight % a == 0)
       {
         sliced++;
@@ -400,7 +453,6 @@ namespace TFModFortRiseUpscale
         return;
       }
 
-      done.Add(__instance, null);
 
       frameWidth *= a;
       frameHeight *= a;
@@ -437,15 +489,8 @@ namespace TFModFortRiseUpscale
     /// <summary>Decoupes anormales, et sprites nes hors de la planche agrandie.</summary>
     private static int sliced, missed;
 
-    /// <summary>
-    /// Les graphiques dont on a deja triple les images.
-    ///
-    /// A references faibles : un sprite oublie par le jeu s'efface de lui-meme. Sans
-    /// cela il faudrait savoir quand une manche se termine, et Monocle ne le dit pas -
-    /// il n'appelle ni Removed ni ne vide la scene.
-    /// </summary>
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Image, object>
-        done = new System.Runtime.CompilerServices.ConditionalWeakTable<Image, object>();
+    private static bool blamed;
+
 
     /// <summary>
     /// Ramene une origine centree en unites d'origine - et le DIT, les premieres fois.
@@ -474,6 +519,127 @@ namespace TFModFortRiseUpscale
         centred++;
         Logger.Info($"[HD] centrage {__instance.GetType().Name} : "
             + $"{before.X:0.#},{before.Y:0.#} -> {__instance.Origin.X:0.#},{__instance.Origin.Y:0.#}");
+      }
+    }
+
+    private static int swaps;
+
+    /// <summary>
+    /// Dit UNE FOIS par motif pourquoi la reparation ne s'est pas faite.
+    ///
+    /// Les gardes sortaient en silence : le compteur affichait zero redecoupe et zero
+    /// erreur, sans qu'on puisse savoir laquelle des quatre avait ferme la porte.
+    /// Deviner laquelle a deja coute trois essais.
+    /// </summary>
+    private static readonly HashSet<string> reasons = new HashSet<string>();
+
+    private static void Why(string reason)
+    {
+      if (!TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        return;
+      }
+
+      lock (reasons)
+      {
+        if (reasons.Add(reason))
+        {
+          Logger.Info("[HD] pas de redecoupe : " + reason);
+        }
+      }
+    }
+
+    /// <summary>
+    /// Verifie la grille de decoupe juste avant le dessin, et la refait si elle est
+    /// restee a la mesure du jeu.
+    ///
+    /// **On ne se sert d'AUCUNE taille memorisee, et c'est ce qui rend ce calcul sur.**
+    /// Le sprite sait combien d'images tiennent en largeur et en hauteur - FramesX et
+    /// FramesY decrivent la GRILLE, pas l'echelle - et la sous-texture dit quelle
+    /// surface couvrir. Diviser l'une par l'autre donne la decoupe juste, que la planche
+    /// soit celle du jeu ou une planche trois fois plus grande. Aucun seuil, aucune
+    /// divisibilite, aucun pari sur des tailles typiques.
+    ///
+    /// **Au RENDU et non a la naissance**, apres trois impasses. Le decoupage n'est
+    /// presente qu'une fois par session, SwapSubtexture n'est jamais appele, et les
+    /// sous-textures ne derivent pas - pourtant les cases arrivent au tiers de leur
+    /// taille. Peu importe desormais par quel chemin le jeu fabrique ou recycle ce
+    /// sprite : le rendu est le seul moment ou l'on est certain de passer.
+    ///
+    /// **Une tentative precedente corrigeait le rectangle AU DESSIN, et c'etait faux** :
+    /// elle testait si la lecture agrandie tenait encore dans sa case, ce qui n'est
+    /// concluant que pour un sprite d'une seule image. Sur une bande a plusieurs
+    /// rangees, une case deja juste peut etre triplee et tenir quand meme - d'ou six
+    /// tetes empilees a la place d'un archer.
+    /// </summary>
+    private static void Swap_patch(Image __instance)
+    {
+      if (!Live)
+      {
+        Why("rendu agrandi inactif");
+        return;
+      }
+
+      try
+      {
+        if (!HdAtlas.IsHd(__instance.Texture))
+        {
+          Why("texture non reconnue comme planche agrandie");
+          return;
+        }
+
+        using var data = DynamicData.For(__instance);
+
+        int framesX = (int)data.Get("FramesX");
+        int framesY = (int)data.Get("FramesY");
+        var rects = data.Get("FrameRects") as Rectangle[];
+
+        if (framesX <= 0 || framesY <= 0 || rects == null || rects.Length == 0)
+        {
+          Why($"grille inutilisable : {framesX}x{framesY}, "
+              + (rects == null ? "aucun rectangle" : rects.Length + " rectangles"));
+          return;
+        }
+
+        // **La case vient de NOTRE carte, pas du sprite.** Image.Texture rend l'enveloppe
+        // de la planche entiere - 3072x6144 - et le sprite ne garde aucune sous-texture
+        // en champ : verifie, il n'en a pas. Mais la premiere image de la grille est
+        // posee a l'origine de la case, et notre carte sait a quelle sous-texture cette
+        // position appartient. C'est le chainon qui manquait.
+        if (!HdAtlas.RectAt(__instance.Texture.Texture2D, rects[0], out Rectangle whole))
+        {
+          Why($"case introuvable pour la premiere image en {rects[0].X},{rects[0].Y} "
+              + $"{rects[0].Width}x{rects[0].Height}");
+          return;
+        }
+        int w = whole.Width / framesX;
+        int h = whole.Height / framesY;
+
+        if (w <= 0 || h <= 0 || (rects[0].Width == w && rects[0].Height == h))
+        {
+          Why($"deja juste ou impossible : cases de {rects[0].Width}x{rects[0].Height}, "
+              + $"attendu {w}x{h}");
+          return;
+        }
+
+        for (int i = 0; i < rects.Length; i++)
+        {
+          int column = i % framesX;
+          int row = i / framesX;
+
+          rects[i] = new Rectangle(whole.X + column * w, whole.Y + row * h, w, h);
+        }
+
+        if (swaps < 4 && TFModFortRiseUpscaleModule.Settings.Diagnostic)
+        {
+          swaps++;
+          Logger.Info($"[HD] redecoupe apres rebranchement : grille {framesX}x{framesY} "
+              + $"sur {whole.Width}x{whole.Height}, cases de {w}x{h}");
+        }
+      }
+      catch (Exception e)
+      {
+        Logger.Error("[HD] redecoupe impossible : " + e.Message);
       }
     }
 

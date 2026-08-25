@@ -95,6 +95,39 @@ namespace TFModFortRiseUpscale
     private static bool drifted;
 
     /// <summary>
+    /// Cette lecture vise-t-elle une image d'ARCHER de la planche principale.
+    ///
+    /// **Pour repondre a la question qu'aucune mesure n'avait posee** : l'archer se
+    /// dessine-t-il seulement ? Un sprite invisible peut lire au mauvais endroit - ce
+    /// qu'on a cherche longtemps - ou ne pas etre dessine du tout, et ce sont deux
+    /// pannes sans rapport. Compter les lectures qui visent une case d'archer tranche
+    /// entre les deux d'un seul chiffre.
+    ///
+    /// On se sert des temoins deja gardes pour la derive : six cases 'player/', ce qui
+    /// suffit a distinguer "beaucoup" de "aucune".
+    /// </summary>
+    public static bool LooksLikePlayer(Texture2D texture, Rectangle source)
+    {
+      if (Sheet == null || !ReferenceEquals(texture, Sheet.Texture2D))
+      {
+        return false;
+      }
+
+      int cx = source.X + source.Width / 2;
+      int cy = source.Y + source.Height / 2;
+
+      foreach ((string _, Subtexture _, Rectangle posee) in samples)
+      {
+        if (cx >= posee.X && cx < posee.Right && cy >= posee.Y && cy < posee.Bottom)
+        {
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    /// <summary>
     /// Carte grossiere des zones REELLEMENT attribuees dans la planche principale.
     ///
     /// **Un rectangle peut etre dans la planche sans etre sur une image.** La
@@ -110,10 +143,59 @@ namespace TFModFortRiseUpscale
 
     private static bool[,] occupied;
 
-    /// <summary>Cette lecture tombe-t-elle sur une image attribuee.</summary>
-    public static bool Attributed(Rectangle source)
+    /// <summary>
+    /// La case de la planche qui recouvre chaque zone, pour retrouver une sous-texture
+    /// depuis un rectangle de lecture.
+    ///
+    /// Une grille grossiere plutot qu'un parcours des 576 entrees : la recherche a lieu
+    /// a chaque dessin, plusieurs milliers de fois par image.
+    /// </summary>
+    private static Rectangle[,] owner;
+
+    /// <summary>
+    /// La case d'ou provient cette lecture, si on la connait.
+    /// </summary>
+    public static bool RectAt(Texture2D texture, Rectangle source, out Rectangle rect)
     {
-      if (occupied == null)
+      rect = Rectangle.Empty;
+
+      if (owner == null || Sheet == null || !ReferenceEquals(texture, Sheet.Texture2D))
+      {
+        return false;
+      }
+
+      int cx = (source.X + source.Width / 2) / CELL;
+      int cy = (source.Y + source.Height / 2) / CELL;
+
+      if (cx < 0 || cy < 0 || cx >= owner.GetLength(0) || cy >= owner.GetLength(1))
+      {
+        return false;
+      }
+
+      rect = owner[cx, cy];
+
+      // **La case trouvee doit CONTENIR la lecture, sinon on n'a rien trouve.**
+      //
+      // La grille ne garde qu'un rectangle par cellule de soixante-quatre pixels : deux
+      // sous-textures voisines s'y ecrasent l'une l'autre, et l'on rendait parfois la
+      // case d'a cote. Une remise a l'echelle calculee autour d'une mauvaise origine
+      // envoie la lecture n'importe ou - vu a l'ecran : quatre tetes eparpillees loin de
+      // l'archer. Ce test rend la recherche auto-verifiante.
+      return rect.Width > 0
+          && source.X >= rect.X && source.Y >= rect.Y
+          && source.Right <= rect.Right && source.Bottom <= rect.Bottom;
+    }
+
+    /// <summary>
+    /// Cette lecture tombe-t-elle sur une image attribuee de la planche PRINCIPALE.
+    ///
+    /// La carte n'est construite que pour celle-la : l'appliquer aux autres a produit
+    /// seize fausses alertes sur les tuiles de fond, dont les coordonnees n'ont rien a
+    /// voir. Un detecteur qui accuse a tort coute plus cher qu'un detecteur muet.
+    /// </summary>
+    public static bool Attributed(Texture2D texture, Rectangle source)
+    {
+      if (occupied == null || Sheet == null || !ReferenceEquals(texture, Sheet.Texture2D))
       {
         return true;
       }
@@ -384,6 +466,83 @@ namespace TFModFortRiseUpscale
     /// par les autres mods vivent dans le meme dictionnaire et doivent rester ou elles
     /// sont.
     /// </summary>
+    /// <summary>
+    /// Rebranche ce qui a repris les coordonnees d'origine depuis le dernier passage.
+    ///
+    /// **Le reciblage ne tournait qu'UNE FOIS, au lancement.** Or des sprites naissent
+    /// avec la planche du jeu et non la notre - on l'a mesure : "texture 2048x2048" sur
+    /// des archers pendant qu'une planche de 3072x6144 etait en service. Si l'entree
+    /// d'un match refabrique des sous-textures a partir de l'atlas d'origine, notre
+    /// passage unique ne les a jamais vues : elles lisent alors des coordonnees justes
+    /// dans la MAUVAISE planche, ce qui donne une image vide et quelques debris - le
+    /// symptome des archers invisibles au second match.
+    ///
+    /// **On ne touche que ce qui a derive, et l'on COMPTE.** Si ce nombre reste nul
+    /// alors que les archers manquent, l'hypothese est fausse et il faudra chercher
+    /// ailleurs : c'est donc autant une mesure qu'un correctif.
+    /// </summary>
+    public static int Refresh()
+    {
+      if (!Live || plates.Count == 0)
+      {
+        return 0;
+      }
+
+      Dictionary<string, Atlas> game;
+
+      try
+      {
+        game = GameAtlases();
+      }
+      catch (Exception)
+      {
+        return 0;
+      }
+
+      int moved = 0;
+
+      foreach (Plate plate in plates)
+      {
+        if (plate.Sheet == null
+            || !game.TryGetValue(plate.Name.ToLowerInvariant(), out Atlas target)
+            || target == null)
+        {
+          continue;
+        }
+
+        foreach (KeyValuePair<string, Subtexture> pair in target.SubTextures)
+        {
+          if (pair.Value == null || !plate.Rects.TryGetValue(pair.Key, out Rectangle rect))
+          {
+            continue;
+          }
+
+          // Deja sur notre planche : rien a faire, et surtout rien a compter.
+          if (ReferenceEquals(pair.Value.Texture, plate.Sheet))
+          {
+            continue;
+          }
+
+          pair.Value.Rect = rect;
+
+          using (var data = DynamicData.For(pair.Value))
+          {
+            data.Set("Texture", plate.Sheet);
+          }
+
+          moved++;
+        }
+      }
+
+      if (moved > 0)
+      {
+        Logger.Info($"[HD] rebranchement : {moved} sous-textures etaient revenues "
+            + "a la planche d'origine");
+      }
+
+      return moved;
+    }
+
     public static bool Apply()
     {
       if (Live || tried)
@@ -494,8 +653,18 @@ namespace TFModFortRiseUpscale
             data.Set("Texture", plate.Sheet);
           }
 
-          // Quelques archers gardes en temoin : ce sont eux qui disparaissent.
-          if (samples.Count < 6 && pair.Key.StartsWith("player/"))
+          // **Des temoins de CORPS d'archer, et rien d'autre.**
+          //
+          // Les six premiers noms 'player/' comprenaient player/arrowHUD/arrow : le
+          // compteur mesurait donc les fleches du HUD - justement ce qui reste visible
+          // quand les archers disparaissent - et annoncait mille deux cents lectures par
+          // seconde pendant qu'aucun corps n'etait dessine. Il disait vrai et repondait
+          // a cote.
+          //
+          // Une bande de corps fait plus de trois cents texels de large ; une icone de
+          // HUD, quelques dizaines. Le seuil suffit a les separer.
+          if (samples.Count < 6 && pair.Key.StartsWith("player/")
+              && !pair.Key.Contains("arrowHUD") && rect.Width >= 300)
           {
             samples.Add((pair.Key, pair.Value, rect));
           }
@@ -503,6 +672,7 @@ namespace TFModFortRiseUpscale
           if (plate.Name == "atlas")
           {
             occupied ??= new bool[texture.Width / CELL + 1, texture.Height / CELL + 1];
+            owner ??= new Rectangle[texture.Width / CELL + 1, texture.Height / CELL + 1];
 
             for (int cx = rect.X / CELL; cx <= (rect.Right - 1) / CELL; cx++)
             {
@@ -512,6 +682,7 @@ namespace TFModFortRiseUpscale
                     && cx < occupied.GetLength(0) && cy < occupied.GetLength(1))
                 {
                   occupied[cx, cy] = true;
+                  owner[cx, cy] = rect;
                 }
               }
             }
@@ -528,6 +699,9 @@ namespace TFModFortRiseUpscale
           if (plate.Name == "atlas")
           {
             Sheet = plate.Sheet;
+
+            Logger.Info("[HD] temoins de corps : "
+                + string.Join(", ", samples.ConvertAll(s => s.Name)));
           }
         }
 

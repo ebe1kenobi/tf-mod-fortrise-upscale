@@ -50,6 +50,7 @@ namespace TFModFortRiseUpscale
           if (TFModFortRiseUpscaleModule.Settings.Textures)
           {
             HdAtlas.Apply();
+            WatchScene();
           }
         }
 
@@ -70,6 +71,34 @@ namespace TFModFortRiseUpscale
       {
         Logger.Error("MyScreen.Render_patch: " + e.Message);
       }
+    }
+
+    /// <summary>La scene vue au passage precedent, pour reperer un changement de salle.</summary>
+    private static Scene lastScene;
+
+    /// <summary>
+    /// Rebranche les planches quand on change de scene.
+    ///
+    /// **Un seul reciblage au lancement ne suffit pas.** Ce qui naît plus tard - a
+    /// l'entree d'un match, quand le jeu refabrique ses sous-textures a partir de
+    /// l'atlas d'origine - n'a jamais ete vu par notre passage unique.
+    ///
+    /// On surveille la SCENE plutot que d'accrocher le chargement de niveau : c'est
+    /// gratuit, cela ne depend d'aucune methode interne susceptible d'etre renommee, et
+    /// cela couvre tous les chemins d'entree - versus, entrainement, coop - sans avoir a
+    /// les connaitre.
+    /// </summary>
+    private static void WatchScene()
+    {
+      Scene now = Engine.Instance?.Scene;
+
+      if (ReferenceEquals(now, lastScene))
+      {
+        return;
+      }
+
+      lastScene = now;
+      HdAtlas.Refresh();
     }
 
     /// <summary>Les panneaux lateraux se dessinent en pixels d'ecran, pas en monde.</summary>
