@@ -121,16 +121,72 @@ namespace TFModFortRiseUpscale
       // On repare la GRILLE juste avant qu'elle ne serve, et non a la naissance du
       // sprite : c'est le seul moment ou l'on est certain de passer, quel que soit le
       // chemin par lequel le jeu a fabrique ou recycle ce sprite.
-      foreach (Type closed in new[] { typeof(Sprite<string>), typeof(Sprite<int>) })
+      // **On accroche AUSSI Image, la classe de base, et c'est indispensable.**
+      //
+      // Mesure : pour un archer, aucune garde de la reparation ne parle - la methode
+      // n'est jamais atteinte. Le jeu range vraisemblablement ce sprite dans un champ
+      // de type Image et appelle Image.Render ; si Sprite.Render masque la methode de
+      // base au lieu de la redefinir, l'appel n'arrive jamais chez Sprite. Accrocher
+      // les deux ferme la porte quelle que soit la reponse.
+      int hooked = 0;
+
+      // GraphicsComponent est ajoute pour la meme raison qu'Image : on a deja constate
+      // ce soir que CenterOrigin y est declare et non sur Image. Le rendu peut suivre le
+      // meme chemin, et une methode declaree sur une classe de base ne s'accroche qu'a
+      // l'endroit ou elle est declaree.
+      foreach (Type closed in new[]
+      {
+        typeof(Sprite<string>), typeof(Sprite<int>), typeof(Image), typeof(GraphicsComponent),
+      })
       {
         foreach (MethodInfo render in AccessTools.GetDeclaredMethods(closed))
         {
-          if (render.Name == "Render")
+          if (render.Name != "Render" && render.Name != "DoWrapRender")
+          {
+            continue;
+          }
+
+          if (render.IsAbstract)
+          {
+            continue;
+          }
+
+          try
           {
             harmony.Patch(render, prefix: new HarmonyMethod(typeof(HdRender), nameof(Swap_patch)));
+            hooked++;
+          }
+          catch (Exception e)
+          {
+            Logger.Info($"[HD] {closed.Name}.{render.Name} non accroche : {e.Message}");
           }
         }
       }
+
+      // **La FABRIQUE, et non le rendu.**
+      //
+      // Tout sprite du jeu sort de SpriteData.GetSpriteString ou GetSpriteInt - c'est
+      // par la que le jeu fabrique ou recycle ses graphiques. Le rendu, lui, ne nous
+      // etait jamais parvenu pour un archer : mesure faite, aucune garde ne parlait.
+      foreach (MethodInfo made in AccessTools.GetDeclaredMethods(typeof(SpriteData)))
+      {
+        if (made.Name != "GetSpriteString" && made.Name != "GetSpriteInt")
+        {
+          continue;
+        }
+
+        try
+        {
+          harmony.Patch(made, postfix: new HarmonyMethod(typeof(HdRender), nameof(Made_patch)));
+          hooked++;
+        }
+        catch (Exception e)
+        {
+          Logger.Info($"[HD] SpriteData.{made.Name} non accroche : {e.Message}");
+        }
+      }
+
+      Logger.Info($"[HD] reparation de grille accrochee sur {hooked} methode(s)");
 
       // Les DEUX decoupages suivent la planche, et il en faut bien deux.
       //
@@ -145,7 +201,9 @@ namespace TFModFortRiseUpscale
 
         if (init != null)
         {
-          harmony.Patch(init, prefix: new HarmonyMethod(typeof(HdRender), nameof(Frames_patch)));
+          harmony.Patch(init,
+              prefix: new HarmonyMethod(typeof(HdRender), nameof(Frames_patch)),
+              postfix: new HarmonyMethod(typeof(HdRender), nameof(Frames_post)));
         }
       }
 
@@ -403,6 +461,16 @@ namespace TFModFortRiseUpscale
 
       int a = HdAtlas.SheetFactor;
 
+      // **On RETIENT la taille d'origine, avant de la tripler.**
+      //
+      // C'est la seule fois de la session ou le jeu nous la montre, et c'est la donnee
+      // qui manquait pour reparer les sprites recycles : ceux-la arrivent deja
+      // fabriques, sans jamais repasser par ici, et rien dans leur etat ne dit si leur
+      // grille a ete agrandie. La case, elle, n'est connue qu'APRES le decoupage - d'ou
+      // le relais par un postfixe.
+      pendingW = frameWidth;
+      pendingH = frameHeight;
+
       // **Compte les decoupes de CORPS d'archer, avec la scene ou elles ont lieu.**
       //
       // Le relevé au dessin montre 36x60 au premier match et 12x20 aux suivants, sans
@@ -524,6 +592,49 @@ namespace TFModFortRiseUpscale
 
     private static int swaps;
 
+    /// <summary>Taille d'image d'origine retenue au vol, le temps du postfixe.</summary>
+    private static int pendingW, pendingH;
+
+    /// <summary>
+    /// Taille d'image D'ORIGINE, par coin de case.
+    ///
+    /// La seule donnee exterieure qui dise si la grille d'un sprite a ete agrandie ou
+    /// non. FramesX ne le peut pas : le sprite l'a calcule lui-meme en divisant la bande
+    /// agrandie par sa taille d'origine, si bien qu'un calcul fonde dessus valide
+    /// l'erreur au lieu de la corriger.
+    /// </summary>
+    private static readonly Dictionary<(int, int), (int W, int H)> vanilla = new();
+
+    /// <summary>
+    /// Associe la taille d'origine a sa case, une fois le decoupage fait.
+    ///
+    /// Au prefixe on connait la taille mais pas la case ; les rectangles n'existent pas
+    /// encore. Apres coup, le premier d'entre eux donne le coin.
+    /// </summary>
+    private static void Frames_post(Image __instance)
+    {
+      if (pendingW <= 0 || pendingH <= 0)
+      {
+        return;
+      }
+
+      int w = pendingW;
+      int h = pendingH;
+
+      pendingW = 0;
+      pendingH = 0;
+
+      Rectangle[] rects = __instance is Sprite<int> i ? i.FrameRects
+          : __instance is Sprite<string> t ? t.FrameRects : null;
+
+      if (rects == null || rects.Length == 0)
+      {
+        return;
+      }
+
+      vanilla[(rects[0].X, rects[0].Y)] = (w, h);
+    }
+
     /// <summary>
     /// Dit UNE FOIS par motif pourquoi la reparation ne s'est pas faite.
     ///
@@ -572,74 +683,122 @@ namespace TFModFortRiseUpscale
     /// rangees, une case deja juste peut etre triplee et tenir quand meme - d'ou six
     /// tetes empilees a la place d'un archer.
     /// </summary>
+    /// <summary>
+    /// Repare la grille d'un sprite au sortir de la fabrique du jeu.
+    ///
+    /// C'est le point de passage OBLIGE : tout graphique du jeu sort de la, qu'il soit
+    /// fabrique ou recycle. Le rendu, lui, ne nous parvenait jamais pour un archer.
+    /// </summary>
+    private static void Made_patch(object __result)
+    {
+      if (Live && __result is Image made)
+      {
+        Swap_patch(made);
+      }
+    }
+
     private static void Swap_patch(Image __instance)
     {
+      // **Le chemin rapide d'abord, et sans reflexion.** Cette methode est appelee pour
+      // CHAQUE graphique a CHAQUE image : passer par DynamicData y coutait un
+      // enveloppeur de reflexion des centaines de fois par image, et le jeu ramait
+      // visiblement. Les proprietes sont publiques sur Sprite - il n'y avait aucune
+      // raison de les atteindre autrement.
       if (!Live)
       {
-        Why("rendu agrandi inactif");
         return;
       }
 
-      try
+      if (__instance is Sprite<int> ints)
       {
-        if (!HdAtlas.IsHd(__instance.Texture))
-        {
-          Why("texture non reconnue comme planche agrandie");
-          return;
-        }
-
-        using var data = DynamicData.For(__instance);
-
-        int framesX = (int)data.Get("FramesX");
-        int framesY = (int)data.Get("FramesY");
-        var rects = data.Get("FrameRects") as Rectangle[];
-
-        if (framesX <= 0 || framesY <= 0 || rects == null || rects.Length == 0)
-        {
-          Why($"grille inutilisable : {framesX}x{framesY}, "
-              + (rects == null ? "aucun rectangle" : rects.Length + " rectangles"));
-          return;
-        }
-
-        // **La case vient de NOTRE carte, pas du sprite.** Image.Texture rend l'enveloppe
-        // de la planche entiere - 3072x6144 - et le sprite ne garde aucune sous-texture
-        // en champ : verifie, il n'en a pas. Mais la premiere image de la grille est
-        // posee a l'origine de la case, et notre carte sait a quelle sous-texture cette
-        // position appartient. C'est le chainon qui manquait.
-        if (!HdAtlas.RectAt(__instance.Texture.Texture2D, rects[0], out Rectangle whole))
-        {
-          Why($"case introuvable pour la premiere image en {rects[0].X},{rects[0].Y} "
-              + $"{rects[0].Width}x{rects[0].Height}");
-          return;
-        }
-        int w = whole.Width / framesX;
-        int h = whole.Height / framesY;
-
-        if (w <= 0 || h <= 0 || (rects[0].Width == w && rects[0].Height == h))
-        {
-          Why($"deja juste ou impossible : cases de {rects[0].Width}x{rects[0].Height}, "
-              + $"attendu {w}x{h}");
-          return;
-        }
-
-        for (int i = 0; i < rects.Length; i++)
-        {
-          int column = i % framesX;
-          int row = i / framesX;
-
-          rects[i] = new Rectangle(whole.X + column * w, whole.Y + row * h, w, h);
-        }
-
-        if (swaps < 4 && TFModFortRiseUpscaleModule.Settings.Diagnostic)
-        {
-          swaps++;
-          Logger.Info($"[HD] redecoupe apres rebranchement : grille {framesX}x{framesY} "
-              + $"sur {whole.Width}x{whole.Height}, cases de {w}x{h}");
-        }
+        Regrid(ints, ints.FramesX, ints.FramesY, ints.FrameRects);
       }
-      catch (Exception e)
+      else if (__instance is Sprite<string> texts)
       {
-        Logger.Error("[HD] redecoupe impossible : " + e.Message);
+        Regrid(texts, texts.FramesX, texts.FramesY, texts.FrameRects);
+      }
+    }
+
+    /// <summary>
+    /// Refait la grille de decoupe si elle est restee a la mesure du jeu.
+    ///
+    /// **On ne se sert d'AUCUNE taille memorisee.** Le sprite dit combien d'images
+    /// tiennent en largeur et en hauteur - FramesX et FramesY decrivent la GRILLE, pas
+    /// l'echelle - et notre carte dit quelle surface la case couvre. Diviser l'une par
+    /// l'autre donne la decoupe juste, que la planche soit celle du jeu ou une planche
+    /// trois fois plus grande. Aucun seuil, aucune divisibilite, aucun pari.
+    ///
+    /// La case vient de NOTRE carte et non du sprite : Image.Texture rend l'enveloppe de
+    /// la planche entiere, et le sprite ne garde aucune sous-texture en champ - verifie.
+    /// Mais la premiere image est posee a l'origine de la case, et la carte sait a quelle
+    /// sous-texture cette position appartient.
+    /// </summary>
+    private static void Regrid(Image sprite, int framesX, int framesY, Rectangle[] rects)
+    {
+      if (framesX <= 0 || framesY <= 0 || rects == null || rects.Length == 0)
+      {
+        return;
+      }
+
+      Monocle.Texture sheet = sprite.Texture;
+
+      if (sheet == null || !HdAtlas.IsHd(sheet))
+      {
+        return;
+      }
+
+      if (!HdAtlas.RectAt(sheet.Texture2D, rects[0], out Rectangle whole))
+      {
+        Why($"case introuvable en {rects[0].X},{rects[0].Y} {rects[0].Width}x{rects[0].Height}");
+        return;
+      }
+
+      // **FramesX ne dit PAS la verite sur la grille, et c'est le piege.**
+      //
+      // Le sprite l'a calcule lui-meme en divisant la bande agrandie par sa taille
+      // d'image d'origine : il croit avoir trois fois plus d'images qu'en realite - 36
+      // colonnes au lieu de 12 - si bien que 468/36 retombe sur 13, la taille fausse.
+      // Un calcul fonde dessus valide l'erreur au lieu de la corriger.
+      //
+      // La seule donnee exterieure fiable est la taille d'image D'ORIGINE, que le jeu
+      // nous montre a la seule initialisation de la session (voir Frames_patch). Si la
+      // grille courante lui est identique, elle n'a pas ete agrandie : on la multiplie.
+      if (!vanilla.TryGetValue((whole.X, whole.Y), out (int W, int H) origin))
+      {
+        Why($"taille d'origine inconnue pour la case en {whole.X},{whole.Y}");
+        return;
+      }
+
+      if (rects[0].Width != origin.W || rects[0].Height != origin.H)
+      {
+        return;
+      }
+
+      int w = origin.W * HdAtlas.SheetFactor;
+      int h = origin.H * HdAtlas.SheetFactor;
+
+      if (w <= 0 || h <= 0 || w > whole.Width || h > whole.Height)
+      {
+        Why($"agrandissement impossible : {origin.W}x{origin.H} x{HdAtlas.SheetFactor} "
+            + $"ne tient pas dans {whole.Width}x{whole.Height}");
+        return;
+      }
+
+      framesX = Math.Max(1, whole.Width / w);
+
+      for (int i = 0; i < rects.Length; i++)
+      {
+        int column = i % framesX;
+        int row = i / framesX;
+
+        rects[i] = new Rectangle(whole.X + column * w, whole.Y + row * h, w, h);
+      }
+
+      if (swaps < 4 && TFModFortRiseUpscaleModule.Settings.Diagnostic)
+      {
+        swaps++;
+        Logger.Info($"[HD] grille refaite : {framesX}x{framesY} sur une case de "
+            + $"{whole.Width}x{whole.Height}, cases de {w}x{h}");
       }
     }
 

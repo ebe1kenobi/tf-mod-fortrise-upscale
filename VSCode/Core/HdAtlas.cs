@@ -155,11 +155,34 @@ namespace TFModFortRiseUpscale
     /// <summary>
     /// La case d'ou provient cette lecture, si on la connait.
     /// </summary>
+    /// <summary>
+    /// Les cases indexees par leur COIN, seule cle qui ne mente pas.
+    ///
+    /// Une grille de soixante-quatre pixels ne retenait qu'un rectangle par cellule :
+    /// une sous-texture voisine ecrasait celle de l'archer, et la recherche echouait sur
+    /// une position pourtant exacte - mesure : "case introuvable en 1350,2229", qui est
+    /// precisement l'origine de player/body3. Or la premiere image d'un sprite est posee
+    /// a l'origine de sa case : ce coin est donc une cle exacte, sans voisinage ni
+    /// approximation.
+    /// </summary>
+    private static readonly Dictionary<(int, int), Rectangle> byCorner = new();
+
     public static bool RectAt(Texture2D texture, Rectangle source, out Rectangle rect)
     {
       rect = Rectangle.Empty;
 
-      if (owner == null || Sheet == null || !ReferenceEquals(texture, Sheet.Texture2D))
+      if (Sheet == null || !ReferenceEquals(texture, Sheet.Texture2D))
+      {
+        return false;
+      }
+
+      // Le coin d'abord : exact quand la premiere image part de l'origine de la case.
+      if (byCorner.TryGetValue((source.X, source.Y), out rect))
+      {
+        return rect.Width > 0;
+      }
+
+      if (owner == null)
       {
         return false;
       }
@@ -671,6 +694,8 @@ namespace TFModFortRiseUpscale
 
           if (plate.Name == "atlas")
           {
+            byCorner[(rect.X, rect.Y)] = rect;
+
             occupied ??= new bool[texture.Width / CELL + 1, texture.Height / CELL + 1];
             owner ??= new Rectangle[texture.Width / CELL + 1, texture.Height / CELL + 1];
 
