@@ -94,6 +94,26 @@ namespace TFModFortRiseUpscale
         }
       }
 
+      // **L'ECHELLE aussi doit mentir, pour la meme raison que la largeur.**
+      //
+      // On la divise par le facteur pour que la cible agrandie remplisse la meme
+      // fenetre. Mais le jeu s'en sert pour calculer des tailles en pixels de fenetre,
+      // par Screen.Width x Screen.Scale - le motif existe jusque dans FortRise. Un menu
+      // qui borne son defilement ainsi obtient 400 au lieu de 1200 et s'arrete bien trop
+      // tot : vu sur la liste des mods, dont les quatorze derniers devenaient
+      // inatteignables alors que le curseur, lui, continuait de descendre.
+      //
+      // On rend donc l'echelle d'ORIGINE partout, sauf pendant l'etirement final - le
+      // seul endroit qui a besoin de la vraie. C'est exactement le traitement applique a
+      // Screen.Width.
+      PropertyInfo scaleProp = AccessTools.DeclaredProperty(typeof(Screen), nameof(Screen.Scale));
+
+      if (scaleProp?.GetMethod != null)
+      {
+        harmony.Patch(scaleProp.GetMethod,
+            postfix: new HarmonyMethod(typeof(HdRender), nameof(Scale_patch)));
+      }
+
       PatchBegin(harmony);
 
       // LE commutateur : la matrice ne vaut que pour la cible principale.
@@ -358,12 +378,26 @@ namespace TFModFortRiseUpscale
         return;
       }
 
-      Screen screen = Engine.Instance != null ? Engine.Instance.Screen : null;
-
       // On agrandit quand on peint dans la page principale OU dans une cible qu'on a
       // soi-meme triplee : les deux representent le niveau a l'echelle trois.
       bound = renderTarget;
       scaling = Wanted(renderTarget);
+
+      // **Lier une cible, c'est SORTIR de la phase d'apres-ecran.** Sans cette ligne,
+      // InPost restait vrai d'une image sur l'autre : EndBlit le levait a la fin d'une
+      // image, et plus rien ne le rabaissait avant que la scene entiere ne soit dessinee
+      // dans l'image suivante. Tout le jeu se dessinait donc avec l'ordre de matrices
+      // reserve a l'apres-ecran.
+      //
+      // Ce que cela coutait, et pourquoi cela ne se voyait presque jamais : dans le bon
+      // ordre un point donne (p - camera) x facteur, dans le mauvais p x facteur -
+      // camera. Les deux sont IDENTIQUES quand la camera est a l'origine, ce qui est le
+      // cas de presque tout - les salles tiennent dans un ecran, et les couches de menu
+      // sans camera recoivent une identite. Le defaut n'apparaissait donc que la ou une
+      // camera se deplace vraiment : les menus qui defilent, dont le contenu ne bougeait
+      // que d'un tiers du deplacement demande, si bien que le curseur atteignait le bas
+      // de la liste alors que l'image n'y etait jamais arrivee.
+      InPost = false;
     }
 
     /// <summary>La cible actuellement liee, pour savoir ou l'on retombe apres un blit.</summary>
@@ -899,6 +933,21 @@ namespace TFModFortRiseUpscale
       }
     }
 
+    /// <summary>
+    /// L'echelle que le jeu doit continuer a lire : celle d'AVANT l'agrandissement.
+    ///
+    /// Pendant l'etirement final on rend la vraie, celle qui fait tenir la cible
+    /// agrandie dans la fenetre. Partout ailleurs on rend l'ancienne, pour que
+    /// Screen.Width x Screen.Scale redonne la taille de fenetre attendue.
+    /// </summary>
+    private static void Scale_patch(ref float __result)
+    {
+      if (Live && scaling)
+      {
+        __result *= Factor;
+      }
+    }
+
     /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
     private static void Logical_patch(ref int __result)
     {
@@ -1040,6 +1089,10 @@ namespace TFModFortRiseUpscale
     /// nom du niveau, les aides, le menu pause. Rien de tout cela ne passe par la cible
     /// du jeu, donc rien ne s'en voit dans une capture : pour l'observer il faut le
     /// mesurer au vol.
+    ///
+    /// <b>Elle se leve a EndBlit et se rabaisse des qu'une cible est liee</b>, et il faut
+    /// bien les deux : la lever seule la laissait vraie pendant tout le dessin de l'image
+    /// suivante - voir <see cref="Target_post"/>.
     /// </summary>
     public static bool InPost { get; private set; }
 

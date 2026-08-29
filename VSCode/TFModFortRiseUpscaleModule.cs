@@ -21,6 +21,7 @@ namespace TFModFortRiseUpscale
         typeof(MyScreen),
         typeof(HdRender),
         typeof(HdDraw),
+        typeof(HdMenuTrace),
     ];
 
     public static TFModFortRiseUpscaleSettings Settings =>
