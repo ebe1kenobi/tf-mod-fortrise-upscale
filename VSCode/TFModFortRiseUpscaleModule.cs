@@ -53,6 +53,10 @@ namespace TFModFortRiseUpscale
       // la carte graphique, la texture ne peut pas encore etre fabriquee.
       HdAtlas.Hold(content);
 
+      // Les versions HD des mods de contenu : on retient l'interop, on ne l'interroge
+      // qu'a la premiere image, quand tous les mods sont charges.
+      HdMods.Bind(context.Interop);
+
       foreach (var hookable in Hookables)
       {
         // Un accrochage qui echoue ne doit pas empecher le JEU de demarrer. Le prix
@@ -73,6 +77,12 @@ namespace TFModFortRiseUpscale
     public override ModuleSettings CreateSettings()
     {
       return new TFModFortRiseUpscaleSettings();
+    }
+
+    /// <summary>Voir <see cref="IUpscaleHdApi"/> : la forge du mod Archer s'en sert.</summary>
+    public override object GetApi()
+    {
+      return new UpscaleApi();
     }
 
     /// <summary>

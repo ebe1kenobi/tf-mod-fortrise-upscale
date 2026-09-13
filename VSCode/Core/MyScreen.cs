@@ -51,6 +51,7 @@ namespace TFModFortRiseUpscale
           {
             HdAtlas.Apply();
             WatchScene();
+            HdMods.Tick();
           }
         }
 
@@ -99,6 +100,10 @@ namespace TFModFortRiseUpscale
 
       lastScene = now;
       HdAtlas.Refresh();
+
+      // A chaque scene et non une seule fois : un mod dont les textures n'etaient pas
+      // encore dans l'atlas a la premiere image est repris ici.
+      HdMods.Apply();
     }
 
     /// <summary>Les panneaux lateraux se dessinent en pixels d'ecran, pas en monde.</summary>

@@ -421,6 +421,14 @@ namespace TFModFortRiseUpscale
     private static void Frames_patch(Image __instance, ref int frameWidth, ref int frameHeight,
         ref int frameSep)
     {
+      // Une texture de mod declaree fine arrive avec des tailles deja en texels. Ni la
+      // multiplication ni la reduction qui suivent ne la concernent - la seconde la
+      // prendrait pour une taille "d'une autre echelle" et la couperait en deux.
+      if (HdAtlas.ModFactor(__instance?.Texture?.Texture2D) > 0)
+      {
+        return;
+      }
+
       // La DECOUPE suit la planche, pas la finesse du rendu : c'est la planche qui dit
       // combien de texels occupe une image.
       if (!HdAtlas.IsHd(__instance?.Texture))
@@ -605,9 +613,25 @@ namespace TFModFortRiseUpscale
     /// </summary>
     private static void Center_patch(GraphicsComponent __instance)
     {
+      if (__instance is not Image image)
+      {
+        return;
+      }
+
+      // Une texture de mod declaree fine s'est centree sur des texels, elle aussi : elle
+      // redescend de son propre facteur. C'est ce qui fait tourner le chapeau d'un archer
+      // forge sur lui-meme.
+      int mod = HdAtlas.ModFactor(image.Texture?.Texture2D);
+
+      if (mod > 0)
+      {
+        __instance.Origin /= mod;
+        return;
+      }
+
       // Seuls les graphiques qui LISENT la planche agrandie sont concernes : les autres
       // se sont centres sur des dimensions d'origine, et sont deja justes.
-      if (__instance is not Image image || !HdAtlas.IsHd(image.Texture))
+      if (!HdAtlas.IsHd(image.Texture))
       {
         return;
       }

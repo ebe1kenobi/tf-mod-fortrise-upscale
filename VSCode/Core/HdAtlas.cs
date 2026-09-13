@@ -289,6 +289,47 @@ namespace TFModFortRiseUpscale
     }
 
     /// <summary>
+    /// Les textures qu'un AUTRE mod a fabriquees deja fines, et leur facteur.
+    ///
+    /// **A part des planches du jeu, et c'est voulu.** Celles-la portent des tailles
+    /// d'images ecrites en taille 1, qu'il faut multiplier au decoupage, puis reparer
+    /// quand le jeu recycle un sprite. Celles-ci arrivent avec des tailles deja en
+    /// texels : leur appliquer la meme mecanique les multiplierait une seconde fois. Il
+    /// ne reste a faire que la compensation au dessin, avec LEUR facteur - qui n'est pas
+    /// forcement celui de la planche du jeu.
+    /// </summary>
+    private static readonly Dictionary<Texture2D, int> modTextures = new();
+
+    private static int marked;
+
+    public static void MarkModTexture(Texture2D texture, int factor)
+    {
+      if (texture == null || factor < 2)
+      {
+        return;
+      }
+
+      modTextures[texture] = factor;
+
+      if (++marked <= 4)
+      {
+        Logger.Info($"[HD] texture de mod en x{factor} : {texture.Width}x{texture.Height}");
+      }
+    }
+
+    /// <summary>
+    /// Le facteur d'une texture de mod, ou 0 si elle n'en est pas une.
+    ///
+    /// Appelee a chaque dessin : le compte a zero court-circuite la recherche dans le
+    /// cas ordinaire, ou aucun mod n'a rien declare.
+    /// </summary>
+    public static int ModFactor(Texture2D texture)
+    {
+      return texture != null && modTextures.Count > 0
+          && modTextures.TryGetValue(texture, out int factor) ? factor : 0;
+    }
+
+    /// <summary>
     /// Retient les octets et les coordonnees de chaque atlas. A la construction du module.
     ///
     /// **La planche se choisit sur les reglages.** Les mesures coexistent (atlas_x3_xbr,

@@ -86,6 +86,16 @@ namespace TFModFortRiseUpscale
         return HdAtlas.SheetFactor;
       }
 
+      // Une texture qu'un autre mod a declaree fine redescend de SON facteur : un
+      // dessin en x2 reste en x2 meme quand le rendu est en x3.
+      int mod = HdAtlas.ModFactor(texture);
+
+      if (mod > 0 && HdRender.Live)
+      {
+        matched++;
+        return mod;
+      }
+
       if (HdRender.IsTripled(texture))
       {
         matched++;
@@ -390,7 +400,8 @@ namespace TFModFortRiseUpscale
 
       // On ne compte pas ce passage : la surcharge complete verra le meme dessin, et
       // le compter deux fois fausserait le compteur d'un facteur deux.
-      if (scaledDraw == null || !HdAtlas.IsHd(texture) && !HdRender.IsTripled(texture))
+      if (scaledDraw == null
+          || !HdAtlas.IsHd(texture) && !HdRender.IsTripled(texture) && HdAtlas.ModFactor(texture) == 0)
       {
         return true;
       }
