@@ -14,6 +14,11 @@ A mod for **FortRise 5** (>= 5.3.3).
 
 1. Install FortRise 5 and start the game through `FortRise.exe`.
 2. Copy `release/Ebe1.Upscale` into `<TowerFall>/FortRise/Mods/`.
+3. Optional, for the HD render's enlarged textures: the HD atlases are not shipped, since
+   they are made from the game's own. Build them into `ModFile/Content/AtlasHD` with
+   `python tools/make_hd_atlas.py 3 --xbr` (factor 2 to 6; `--brut` and `--lisse` are the
+   other methods), then copy that folder into the installed mod's `Content`. Without them
+   the screen filter works as usual and the HD render keeps the game's textures.
 
 The settings are under **Options > Mods > Upscale**. The filter is read every frame, so
 you can change it mid-game and compare on the spot; the HD render settings apply at the
