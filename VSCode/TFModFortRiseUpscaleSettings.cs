@@ -91,6 +91,12 @@ namespace TFModFortRiseUpscale
     public bool Textures { get; set; } = true;
 
     /// <summary>
+    /// Affiche la finesse du rendu (x2 ... x6) en petit, en haut a gauche de la fenetre.
+    /// Rien ne s'affiche quand le rendu agrandi n'est pas en place.
+    /// </summary>
+    public bool Badge { get; set; } = true;
+
+    /// <summary>
     /// La finesse de planche effective : celle demandee, sinon celle du rendu.
     ///
     /// Une METHODE et non une propriete, volontairement : les proprietes publiques
@@ -170,6 +176,9 @@ namespace TFModFortRiseUpscale
 
       settings.CreateOnOff("hd menus (restart)", Menus,
           (x) => { Menus = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
+
+      settings.CreateOnOff("hd badge", Badge,
+          (x) => { Badge = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });
 
       settings.CreateOnOff("diagnostic", Diagnostic,
           (x) => { Diagnostic = x; TFModFortRiseUpscaleModule.SaveSettingsNow(); });

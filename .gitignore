@@ -6,3 +6,7 @@ ModFile/settings.json
 # Sortie de compilation : release.bat la recopie depuis bin, rien a versionner.
 VSCode/bin
 VSCode/obj
+
+# Atlas HD : engendres par tools/make_hd_atlas.py depuis les atlas du jeu, non publies.
+ModFile/Content/AtlasHD/
+tools/__pycache__/

@@ -71,6 +71,20 @@ namespace TFModFortRiseUpscale
         HdAtlas.CheckDrift();
       }
 
+      return FactorOf(texture, true);
+    }
+
+    /// <summary>
+    /// Le diviseur de <see cref="Divisor"/>, sans rien compter : pour qui doit le
+    /// connaitre AVANT de dessiner - le trace en tranches, voir HdSine.
+    /// </summary>
+    public static int FactorOf(Texture2D texture)
+    {
+      return FactorOf(texture, false);
+    }
+
+    private static int FactorOf(Texture2D texture, bool count)
+    {
       // La compensation ne fait qu'annuler la matrice : la ou celle-ci ne s'applique
       // pas, il n'y a rien a annuler. L'etirement final vers la fenetre dessine la page
       // principale, qui a exactement la taille d'une cible agrandie - la compenser la
@@ -82,7 +96,7 @@ namespace TFModFortRiseUpscale
 
       if (HdAtlas.IsHd(texture))
       {
-        matched++;
+        if (count) { matched++; }
         return HdAtlas.SheetFactor;
       }
 
@@ -92,17 +106,17 @@ namespace TFModFortRiseUpscale
 
       if (mod > 0 && HdRender.Live)
       {
-        matched++;
+        if (count) { matched++; }
         return mod;
       }
 
       if (HdRender.IsTripled(texture))
       {
-        matched++;
+        if (count) { matched++; }
         return HdRender.Factor;
       }
 
-      if (firstMiss == null && texture != null && HdAtlas.Sheet != null)
+      if (count && firstMiss == null && texture != null && HdAtlas.Sheet != null)
       {
         firstMiss = $"{texture.Width}x{texture.Height}";
       }

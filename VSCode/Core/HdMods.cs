@@ -189,6 +189,8 @@ namespace TFModFortRiseUpscale
           fine = Texture2D.FromStream(Engine.Instance.GraphicsDevice, stream);
         }
 
+        Premultiply(fine);
+
         // Un nouvel objet Texture, comme pour les planches du jeu : la sous-texture est
         // rebranchee, jamais l'ancienne texture remplie d'autre chose.
         sub.Rect = new Rectangle(0, 0, fine.Width, fine.Height);
@@ -214,6 +216,33 @@ namespace TFModFortRiseUpscale
       done.Add(name);
       Logger.Info($"[HD] {name} : version x{factor} en place, "
           + $"{textures.Count} textures et {sprites} sprites");
+    }
+
+    /// <summary>
+    /// Passe une texture en alpha premultiplie, comme FortRise le fait pour la version
+    /// x1 et comme le jeu le suppose au melange.
+    ///
+    /// **Sans cela, tout pixel translucide sortait trop clair** : un PNG porte sa couleur
+    /// entiere, et le melange du jeu l'ajoutait sans la ponderer. Le faisceau d'un
+    /// projecteur a 20 % d'opacite s'affichait blanc plein. Les archers exportes ne le
+    /// montraient pas : ils n'ont presque aucun pixel translucide.
+    /// </summary>
+    private static void Premultiply(Texture2D texture)
+    {
+      var data = new Color[texture.Width * texture.Height];
+      texture.GetData(data);
+
+      for (int k = 0; k < data.Length; k++)
+      {
+        Color c = data[k];
+
+        if (c.A < 255)
+        {
+          data[k] = new Color(c.R * c.A / 255, c.G * c.A / 255, c.B * c.A / 255, c.A);
+        }
+      }
+
+      texture.SetData(data);
     }
 
     /// <summary>La version la plus fine qui ne depasse pas le rendu, ou null.</summary>

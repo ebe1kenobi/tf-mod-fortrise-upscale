@@ -15,10 +15,11 @@ A mod for **FortRise 5** (>= 5.3.3).
 1. Install FortRise 5 and start the game through `FortRise.exe`.
 2. Copy `release/Ebe1.Upscale` into `<TowerFall>/FortRise/Mods/`.
 
-The setting is under **Options > Mods > Upscale**. It is read every frame, so you can
-change it mid-game and compare on the spot.
+The settings are under **Options > Mods > Upscale**. The filter is read every frame, so
+you can change it mid-game and compare on the spot; the HD render settings apply at the
+next launch.
 
-## The three settings
+## The filter
 
 | Filter | What it does |
 |--------|--------------|
@@ -36,6 +37,9 @@ doubling every source rectangle and every draw position in the game — that is,
 everything that draws. Working on the final frame gets the same result on screen for one
 line of code instead of a thousand, and it covers things no atlas contains: particles,
 the HUD, the lighting layer, and whatever the other installed mods draw.
+
+The thousand lines were eventually written, as an opt-in: see [HD render](#hd-render-optional).
+The filter on its own stays the default, and works without it.
 
 Scale2x's rule is what keeps the art intact. A corner is only rounded when its two
 neighbours share a colour *and* the opposite diagonal does not:
@@ -58,6 +62,92 @@ Sampling is switched to `LinearClamp`, and the shader decides where any blending
 happens. Under point sampling the one-pixel-wide ramp that softens boundaries would do
 nothing at all; flat colours are read at the exact texel centre either way, so they come
 out unchanged.
+
+## HD render (optional)
+
+The filter works on a 320×240 frame. The **HD render** goes further: the game is drawn
+into a target two to six times finer (640×480 at x2, 960×720 at x3, 1920×1440 at x6),
+while the world stays 320×240 - physics, collisions and the game's hard-coded
+coordinates do not move. Sprites land on fractions of a pixel, so movement and rotating
+arrows get smoother, and the game's atlases (sprites, backgrounds, bosses, and menus if
+asked) are swapped for enlarged copies shipped with the mod.
+
+It is **off by default**: it touches the rendering of the whole game and of every other
+installed mod, and whoever installed Upscale only for the filter should not get it
+uninvited. Every `(restart)` setting applies at the next launch.
+
+| Setting | Effect |
+|---------|--------|
+| `filter` | the filter above, read every frame |
+| `hd render (restart)` | turns the enlarged render on |
+| `hd scale (restart)` | render scale, `x2` to `x6` (default `x3`). The cost is quadratic: x6 makes nine times the pixels of x2 |
+| `hd sheet (restart)` | scale of the enlarged atlases: `auto` follows the render; a smaller one saves video memory (the x6 atlas weighs about 300 MB, the x3 one 75 MB) at the price of a slightly softer image |
+| `hd texture (restart)` | how the atlases were enlarged: `xbr` rebuilds the diagonals, `brut` keeps the game's pixels exactly (a base to repaint), `lisse` softens everything |
+| `hd textures (restart)` | plug the enlarged atlases in. Off, the render stays fine but the textures are the game's own - free in memory, and a way to tell which half causes a defect |
+| `hd menus (restart)` | enlarge the menu atlas too. Off by default: the title screen's crisp pixels hold up well |
+| `hd badge` | shows the render scale (`x2` ... `x6`) in the top-left corner, as large as the game's own text, while the HD render is in place |
+| `diagnostic` | writes the compensation counters to the log at each capture |
+
+No new detail is invented: the enlarged atlases are all made from the game's own by
+`tools/make_hd_atlas.py`. To really gain detail, repaint them at the same scale.
+
+What it takes care of, so that nothing else has to:
+
+- `Screen.Width` / `Height` keep answering the **logical** size, to the game and to
+  other mods;
+- one scale matrix on every `SpriteBatch.Begin`, compensated on enlarged textures and on
+  the room-size targets the mod enlarges itself (foreground, light, tiles);
+- the screen shake and the slice-drawn effects (the death skull, the miasma's tentacles)
+  are drawn at the logical scale, and no longer split into one-pixel gaps;
+- the end-of-round **replay**: the game records it into a 320×240 copy, which showed a
+  quarter of the screen blown up. Upscale records its own copy, capped at x2 (210 frames
+  are 260 MB at x2, over 2 GB at x6), and keeps the logical one for the game's GIF export.
+
+### For other mods
+
+```csharp
+context.Interop.GetApi<IUpscaleHdApi>("Upscale");
+context.Interop.GetApi<IUpscaleTextureApi>("Upscale");
+```
+
+| Interface | Member | |
+|---|---|---|
+| `IUpscaleHdApi` | `GetHdFactor()` | render scale in use, or 0 when the HD render is off |
+| | `MarkHdTexture(Texture2D, int)` | declares a texture N texels per world pixel: frame sizes in texels, origins in world pixels. Upscale divides the scale and multiplies the origin when drawing it |
+| `IUpscaleTextureApi` | `GetTextureFactor(Texture2D)` | how much a texture is enlarged - for mods that **read** pixels from the game's atlas, which lives in an enlarged sheet once the HD render is on |
+
+The Archer mod's forge uses both (its `ART SCALE`). Mods with no code - archers exported
+by the forge - ship finer versions under `Content/Upscale/x{N}/`, described in
+`Content/Upscale/hd.xml`; Upscale picks the finest that does not exceed its render. Their
+textures only reach the game's atlas some fifteen seconds after the first frame, so
+Upscale retries every 30 frames until they are there.
+
+The same goes for towers: a content tower (Ocean Drive) can ship fine tilesets and
+background layers. Upscale cuts a fine mod tileset with that mod's factor, brings the wrap
+of a fine `ScrollLayer` back to 320, and premultiplies the alpha of every fine version, as
+FortRise does for the original. Fine versions from mods load whenever the HD render is on,
+even with `textures` off: they cost almost no memory.
+
+## With WiderSet in Standard mode
+
+WiderSet makes the screen 420 wide and, in Standard mode, sets its own geometry: the
+two side panels pulled inside the screen, the after-screen matrix shifted by the 50
+units of the side band, and scissor rectangles (in target pixels) that clip the
+background to the 320-wide room. The HD render used to break all three:
+
+- setting the divided `Screen.Scale` re-ran the game's own framing, which put the panels
+  back off screen and dropped the 50-unit shift (the round intro sat at 160 instead of
+  210). The window geometry is now saved before and restored after, the matrix losing
+  only the render factor;
+- scissor rectangles set while painting into an enlarged target are multiplied by the
+  factor (the background used to show in a quarter of the room, top left);
+- the panels' slide (`PadOffset`) uses the real scale again;
+- the room-size targets WiderSet leaves at 320 x 240 (foreground, tiles, light) are
+  recognised as enlarged ones, so what is drawn into them is scaled and their copy is
+  compensated (the whole room used to come out twice too big, cropped on the right).
+
+Verified in game on 2026-09-27 at x2. Not handled: switching between full screen and
+window during a session.
 
 ## Credit
 

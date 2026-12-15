@@ -63,11 +63,39 @@ namespace TFModFortRiseUpscale
     public static bool Live { get; private set; }
 
     /// <summary>Vrai pendant la passe de scene, faux pendant l'etirement final.</summary>
-    public static bool Scaling => scaling;
+    public static bool Scaling => scaling && !Raw;
+
+    /// <summary>
+    /// Vrai le temps d'une recopie PIXEL POUR PIXEL entre deux cibles agrandies : ni
+    /// matrice, ni compensation. Voir <see cref="HdReplay"/>, qui s'en sert pour copier
+    /// l'ecran tel qu'il est, quelle que soit la cible liee.
+    /// </summary>
+    public static bool Raw { get; set; }
 
     /// <summary>Dimensions de la cible agrandie : une pleine page de jeu, en x3.</summary>
     public static int TargetW => logicalW * Factor;
     public static int TargetH => logicalH * Factor;
+
+    /// <summary>La taille de page que le jeu croit avoir : 320x240, ou 420x240 avec WiderSet.</summary>
+    public static int LogicalW => logicalW;
+    public static int LogicalH => logicalH;
+
+    /// <summary>
+    /// La phase courante, pour qui doit lier une cible au milieu d'une autre phase et
+    /// la retrouver ensuite : lier une cible recalcule l'agrandissement et rabaisse
+    /// l'apres-ecran (voir <see cref="Target_post"/>).
+    /// </summary>
+    internal static (bool Scaling, bool InPost, RenderTarget2D Bound) SavePhase()
+    {
+      return (scaling, InPost, bound);
+    }
+
+    internal static void RestorePhase((bool Scaling, bool InPost, RenderTarget2D Bound) phase)
+    {
+      scaling = phase.Scaling;
+      InPost = phase.InPost;
+      bound = phase.Bound;
+    }
 
     /// <summary>
     /// Faux pendant l'etirement final vers la fenetre.
@@ -128,6 +156,17 @@ namespace TFModFortRiseUpscale
       if (setTarget != null)
       {
         harmony.Patch(setTarget, postfix: new HarmonyMethod(typeof(HdRender), nameof(Target_post)));
+      }
+
+      // Les zones de decoupe se donnent en pixels de CIBLE, pas en coordonnees de
+      // monde : la matrice ne les touche pas. WiderSet en pose en dur - (50, 0, 320, 240)
+      // pour borner le fond a la salle en mode Standard - et sur une cible agrandie elles
+      // ne couvraient plus qu'un coin : le fond sortait en petit, en haut a gauche.
+      var scissor = AccessTools.DeclaredPropertySetter(typeof(GraphicsDevice), nameof(GraphicsDevice.ScissorRectangle));
+
+      if (scissor != null)
+      {
+        harmony.Patch(scissor, prefix: new HarmonyMethod(typeof(HdRender), nameof(Scissor_patch)));
       }
 
       // **Le vrai point d'accroche : SwapSubtexture, et non Initialize.**
@@ -269,6 +308,14 @@ namespace TFModFortRiseUpscale
         harmony.Patch(setTileset, prefix: new HarmonyMethod(typeof(HdRender), nameof(Tileset_patch)));
       }
 
+      // Les couches de fond qui defilent bouclent sur la taille de leur image, LUE en
+      // texels : une image trois fois plus fine bouclait sur 960 au lieu de 320, et
+      // laissait derriere elle un trou de la largeur de son deplacement.
+      foreach (ConstructorInfo ctor in typeof(TowerFall.Background.ScrollLayer).GetConstructors())
+      {
+        harmony.Patch(ctor, postfix: new HarmonyMethod(typeof(HdRender), nameof(Scroll_patch)));
+      }
+
       // NOTE : la position des tuiles ne se corrige PAS, et c'est mesure.
       //
       // Un patche divisait ici la position par le facteur, pour compenser un decor qui
@@ -369,6 +416,20 @@ namespace TFModFortRiseUpscale
     }
 
     private static MethodInfo FullBegin;
+
+    /// <summary>
+    /// Une decoupe posee pendant qu'on peint dans une cible agrandie grandit avec elle.
+    /// Pas pendant l'etirement final ni l'apres-ecran : la, on dessine dans la fenetre.
+    /// </summary>
+    private static void Scissor_patch(ref Rectangle value)
+    {
+      if (!Live || !scaling || InPost || bound == null || !Wanted(bound))
+      {
+        return;
+      }
+
+      value = new Rectangle(value.X * Factor, value.Y * Factor, value.Width * Factor, value.Height * Factor);
+    }
 
     /// <summary>Suit la cible liee : on n'agrandit que la page principale.</summary>
     private static void Target_post(RenderTarget2D renderTarget)
@@ -573,10 +634,27 @@ namespace TFModFortRiseUpscale
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Tilemap, object>
         hdMaps = new System.Runtime.CompilerServices.ConditionalWeakTable<Tilemap, object>();
 
-    /// <summary>Les tuiles aussi : leur decoupe suit la planche.</summary>
+    /// <summary>
+    /// Les tuiles aussi : leur decoupe suit la planche.
+    ///
+    /// Une planche de tuiles livree fine par un mod de contenu (une tour, voir
+    /// <see cref="HdMods"/>) se decoupe avec SON facteur : le niveau l'annonce en tuiles
+    /// de dix, et il en faut trente dans une planche x3. Le dessin, lui, la compense
+    /// deja comme toute texture de mod.
+    /// </summary>
     private static void Tileset_patch(Tilemap __instance, Monocle.Texture tileset,
         ref int tileWidth, ref int tileHeight, ref int tileSep)
     {
+      int mod = HdAtlas.ModFactor(tileset?.Texture2D);
+
+      if (mod > 0)
+      {
+        tileWidth *= mod;
+        tileHeight *= mod;
+        tileSep *= mod;
+        return;
+      }
+
       if (!HdAtlas.IsHd(tileset))
       {
         return;
@@ -592,6 +670,24 @@ namespace TFModFortRiseUpscale
       hdMaps.Add(__instance, null);
     }
 
+
+    /// <summary>Ramene la boucle d'une couche qui defile a la taille du monde.</summary>
+    private static void Scroll_patch(TowerFall.Background.ScrollLayer __instance)
+    {
+      Monocle.Texture texture = __instance.Image?.Texture;
+      int f = HdAtlas.ModFactor(texture?.Texture2D);
+
+      if (f == 0 && HdAtlas.IsHd(texture))
+      {
+        f = HdAtlas.SheetFactor;
+      }
+
+      if (f > 1)
+      {
+        __instance.WrapSize = new Vector2(Math.Max(320f, __instance.Image.Width / f),
+            Math.Max(240f, __instance.Image.Height / f));
+      }
+    }
 
     /// <summary>Combien de fois le centrage a ete vu, pour ne pas noyer le journal.</summary>
     private static int centred;
@@ -966,11 +1062,27 @@ namespace TFModFortRiseUpscale
     /// </summary>
     private static void Scale_patch(ref float __result)
     {
-      if (Live && scaling)
+      if (Live && (scaling || InScreenRender))
       {
         __result *= Factor;
       }
     }
+
+    /// <summary>
+    /// Vrai pendant <c>Screen.Render</c>, l'etirement final.
+    ///
+    /// **C'est la que se dessine le tremblement d'ecran**, et il lit l'echelle. Le
+    /// decalage vaut <c>OffsetAdd x Scale</c> pixels de fenetre, et les trois copies qui
+    /// bouclent l'image se posent a <c>Width x Scale</c> de la premiere. Or Width rend
+    /// deja la largeur LOGIQUE (320) : il lui faut l'echelle logique en face. Avec
+    /// l'echelle reelle - divisee par le facteur - le decalage tombait au tiers ou a la
+    /// moitie, et les copies se posaient au milieu de l'image au lieu de a cote : un
+    /// ecran qui bouge, mais n'importe comment.
+    ///
+    /// Rien d'autre ne lit l'echelle pendant l'etirement : la zone de dessin et la
+    /// fenetre sont deja calculees, sur le champ et non sur cette propriete.
+    /// </summary>
+    public static bool InScreenRender { get; set; }
 
     /// <summary>Ce que le jeu doit continuer a lire : la taille LOGIQUE.</summary>
     private static void Logical_patch(ref int __result)
@@ -1000,13 +1112,16 @@ namespace TFModFortRiseUpscale
     /// </summary>
     private static bool Begin_patch(ref Matrix transformMatrix)
     {
-      if (Live && scaling)
+      Matrix received = transformMatrix;
+
+      if (Live && scaling && !Raw)
       {
         transformMatrix = InPost
             ? Blowup * transformMatrix
             : transformMatrix * Blowup;
       }
 
+      HdWideTrace.Begin(received, transformMatrix, scaling, InPost);
       return true;
     }
 
@@ -1019,8 +1134,9 @@ namespace TFModFortRiseUpscale
     /// </summary>
     private static bool BeginShort_patch(SpriteBatch __instance, object[] __args, MethodBase __originalMethod)
     {
-      if (!Live || !scaling || FullBegin == null)
+      if (!Live || !scaling || Raw || FullBegin == null)
       {
+        HdWideTrace.Begin(Matrix.Identity, Matrix.Identity, scaling, InPost);
         return true;
       }
 
@@ -1048,11 +1164,30 @@ namespace TFModFortRiseUpscale
       }
     }
 
-    /// <summary>Une cible de la taille d'une page agrandie est une des notres.</summary>
+    /// <summary>
+    /// Une cible agrandie : la taille d'une page agrandie, ou celle d'une SALLE agrandie.
+    ///
+    /// **Les deux ne coincident pas toujours.** Avec WiderSet, la page fait 420 x 240,
+    /// mais en mode Standard le jeu cree encore ses salles - avant-plan, tuiles, lumiere
+    /// - en 320 x 240 : <see cref="Target_patch"/> les agrandit bien, et seule la taille
+    /// de page etait reconnue ensuite. Rien n'etait alors agrandi en y dessinant, et leur
+    /// recopie n'etait pas compensee : toute la salle sortait grossie deux fois, rognee a
+    /// droite. Mesure en x2 : cible 840 x 480, avant-plan 640 x 480.
+    ///
+    /// Une cible qu'un autre mod declare fine au facteur du rendu en est une aussi : le
+    /// niveau double du mod Zoom peint ses tuiles dans un canevas qu'il cree lui-meme a
+    /// la bonne finesse.
+    /// </summary>
     public static bool IsTripled(Texture2D texture)
     {
-      return Live && texture is RenderTarget2D
-          && texture.Width == TargetW && texture.Height == TargetH;
+      if (!Live || texture is not RenderTarget2D)
+      {
+        return false;
+      }
+
+      return (texture.Width == TargetW && texture.Height == TargetH)
+          || (texture.Width == 320 * Factor && texture.Height == 240 * Factor)
+          || HdAtlas.ModFactor(texture) == Factor;
     }
 
     private static bool Target_patch(ref int width, ref int height)
@@ -1164,9 +1299,36 @@ namespace TFModFortRiseUpscale
         data.Set("width", logicalW * Factor);
         data.Set("height", logicalH * Factor);
 
+        // **La geometrie de la fenetre se SAUVE avant, et se remet apres.** Le setter de
+        // Scale relance le cadrage d'origine (HandleFullscreenViewport en plein ecran,
+        // SetWindowSize en fenetre) : il recalcule le cadre, la zone d'affichage, les deux
+        // panneaux lateraux et la matrice d'apres-ecran comme si personne d'autre n'y
+        // avait touche. Or WiderSet, en mode Standard, les a regles lui-meme - panneaux
+        // ramenes dans l'ecran de 420, matrice decalee des 50 unites de la bande. Mesure
+        // du 2026-09-27 : sans cette sauvegarde, l'intro de manche tombait a 160 au lieu
+        // de 210 et le panneau droit sortait de l'ecran.
+        //
+        // La fenetre ne change pas de taille : tout ce qui se mesure en pixels de fenetre
+        // reste juste tel quel. Seule la matrice perd un facteur, parce que l'apres-ecran
+        // la recoit precedee de l'agrandissement (Blowup x Matrix). Sans WiderSet, cela
+        // redonne exactement ce que le setter aurait calcule.
+        using var geometry = DynamicData.For(screen);
+        Rectangle drawRect = screen.DrawRect;
+        Matrix matrix = screen.Matrix;
+        object viewport = geometry.Get("viewport");
+        object leftPad = geometry.Get("leftPadDrawRect");
+        object rightPad = geometry.Get("rightPadDrawRect");
+
         // L'echelle descend d'autant : la fenetre garde exactement la meme taille, la
         // cible qui la remplit est simplement plus fine.
         screen.Scale = Math.Max(screen.Scale / Factor, 0.05f);
+
+        screen.DrawRect.X = drawRect.X;
+        screen.DrawRect.Y = drawRect.Y;
+        geometry.Set("viewport", viewport);
+        geometry.Set("leftPadDrawRect", leftPad);
+        geometry.Set("rightPadDrawRect", rightPad);
+        screen.Matrix = Matrix.CreateScale(1f / Factor, 1f / Factor, 1f) * matrix;
 
         screen.Initialize();
         Live = true;
